@@ -8,6 +8,7 @@ describe("loadConfig", () => {
   it("uses safe defaults and parses environment overrides", () => {
     const config = loadConfig({
       LANHU_HEADLESS: "false",
+      LANHU_BROWSER_EXECUTABLE_PATH: "C:/Program Files/Google/Chrome/Application/chrome.exe",
       LANHU_TIMEOUT_MS: "4500",
       LANHU_MAX_DOWNLOAD_BYTES: "1234",
       LANHU_DEFAULT_VIEWPORT_WIDTH: "1600",
@@ -15,6 +16,7 @@ describe("loadConfig", () => {
     });
 
     expect(config.headless).toBe(false);
+    expect(config.browserExecutablePath).toBe("C:/Program Files/Google/Chrome/Application/chrome.exe");
     expect(config.timeoutMs).toBe(4500);
     expect(config.maxDownloadBytes).toBe(1234);
     expect(config.viewport).toEqual({ width: 1600, height: 1000 });

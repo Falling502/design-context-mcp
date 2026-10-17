@@ -72,7 +72,10 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
       throw new McpError("AUTH_REQUIRED", "没有找到蓝湖登录态。", "先运行 npm run auth 完成浏览器登录。");
     }
     try {
-      browser = await chromium.launch({ headless: config.headless });
+      const executablePath = config.browserExecutablePath || chromium.executablePath();
+      const launchOptions: Parameters<typeof chromium.launch>[0] = { headless: config.headless };
+      if (executablePath && existsSync(executablePath)) launchOptions.executablePath = executablePath;
+      browser = await chromium.launch(launchOptions);
       context = await browser.newContext({
         storageState: config.storageStatePath,
         viewport: config.viewport,

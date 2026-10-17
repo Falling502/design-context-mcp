@@ -104,6 +104,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 | `LANHU_PROJECT_ROOT` | 当前目录 | `.env`、`.auth` 和下载目录的相对路径基准 |
 | `LANHU_STORAGE_STATE` | `.auth/storage-state.json` | Playwright 登录态文件 |
 | `LANHU_DOWNLOAD_DIR` | `downloads` | 资源下载目录 |
+| `LANHU_BROWSER_EXECUTABLE_PATH` | Playwright bundled browser | 可选的 Chrome/Chromium 可执行文件路径；Playwright 无头 shell 不可用时可指定系统浏览器 |
 | `LANHU_HEADLESS` | `true` | MCP 调用时是否无头运行 Chromium |
 | `LANHU_TIMEOUT_MS` | `30000` | 页面和资源请求超时 |
 | `LANHU_MAX_DOWNLOAD_BYTES` | `52428800` | 单个资源最大字节数（50 MiB） |
