@@ -142,6 +142,9 @@ function resolveProvider(rawUrl: string, requested?: "auto" | DesignProviderId):
 }
 
 function designSidebarForPage(page: LoadedPage, sourceUrl: string, provider: DesignProviderId, options?: { includeThumbnails?: boolean; includeEmptyGroups?: boolean }): DesignSidebar {
+  if (page.url !== sourceUrl && /(?:signin|login|auth)/i.test(page.url)) {
+    throw new McpError("AUTH_REQUIRED", "设计平台页面跳转到了登录页。", "先用 DESIGN_AUTH_URL 和 DESIGN_AUTH_STORAGE_STATE 保存该平台登录态后重试。");
+  }
   const adapter = getProvider(provider);
   const sourcePage = page.url === sourceUrl ? page : { ...page, url: sourceUrl } as LoadedPage;
   return adapter.extractSidebar({ page: sourcePage, ...options });

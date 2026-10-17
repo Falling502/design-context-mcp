@@ -137,7 +137,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     try {
       const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
       if (response && response.status() >= 400) {
-        throw new McpError("PAGE_LOAD_FAILED", `蓝湖页面返回 HTTP ${response.status()}。`, "确认当前账号有权限访问该页面。");
+        throw new McpError("PAGE_LOAD_FAILED", `设计平台页面返回 HTTP ${response.status()}。`, "确认当前账号有权限访问该页面，必要时为该平台保存独立登录态。");
       }
       await page.waitForLoadState("networkidle", { timeout: Math.min(2_000, config.timeoutMs) }).catch(() => undefined);
       const apiResponses = (await Promise.all(navigationResponsePromises)).filter((item): item is ApiJsonResponse => item !== undefined);
