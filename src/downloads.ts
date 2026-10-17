@@ -4,7 +4,7 @@ import { basename, extname, join } from "node:path";
 import type { AppConfig } from "./config.js";
 import type { BrowserManager, AssetRequestResult } from "./browser.js";
 import { McpError } from "./errors.js";
-import { assertInsideDirectory, assertTrustedAssetUrl, assertTrustedPageUrl, safeFilename } from "./security.js";
+import { assertInsideDirectory, assertTrustedAssetUrl, assertTrustedDesignPageUrl, safeFilename } from "./security.js";
 
 export interface DownloadedAsset {
   path: string;
@@ -92,7 +92,7 @@ function validateResponse(response: AssetRequestResult, maxBytes: number): void 
 }
 
 export async function downloadAsset(input: DownloadAssetInput): Promise<DownloadedAsset> {
-  const pageUrl = assertTrustedPageUrl(input.pageUrl).toString();
+  const pageUrl = assertTrustedDesignPageUrl(input.pageUrl).toString();
   const assetUrl = assertTrustedAssetUrl(input.assetUrl).toString();
   const response = await input.manager.requestAsset(assetUrl, pageUrl);
   validateResponse(response, input.config.maxDownloadBytes);

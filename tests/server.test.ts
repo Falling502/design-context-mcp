@@ -35,6 +35,8 @@ describe("MCP server", () => {
       "lanhu_read_page", "lanhu_capture_page", "lanhu_list_assets",
       "lanhu_download_asset", "lanhu_open_page", "lanhu_list_projects", "lanhu_list_pages",
       "lanhu_list_sidebar", "lanhu_connect_pages", "lanhu_get_flow", "lanhu_get_flow_context",
+      "design_list_pages", "design_read_page", "design_capture_page", "design_list_assets", "design_download_asset",
+      "design_connect_pages", "design_get_flow", "design_get_flow_context",
     ]));
   });
 
@@ -57,6 +59,14 @@ describe("MCP server", () => {
     } finally {
       await rm(flowDir, { recursive: true, force: true });
     }
+  });
+
+  it("routes the unified page-list tool to Figma and Mockplus adapters", async () => {
+    const server = createMcpServer({ manager: { openPage: async () => fakePage } as any });
+    const figma = await (server as any)._registeredTools.design_list_pages.handler({ url: "https://www.figma.com/design/file-123/Coffee?node-id=12-34", provider: "figma" }, {});
+    expect(JSON.parse(figma.content[0].text)).toMatchObject({ provider: "figma", project: { id: "file-123" } });
+    const mockplus = await (server as any)._registeredTools.design_list_pages.handler({ url: "https://app.mockplus.cn/app/app-123/design", provider: "mockplus" }, {});
+    expect(JSON.parse(mockplus.content[0].text)).toMatchObject({ provider: "mockplus", project: { id: "app-123" } });
   });
 
   it("returns a PNG image content block for capture", async () => {

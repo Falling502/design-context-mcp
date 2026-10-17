@@ -3,15 +3,19 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { McpError } from "./errors.js";
 import { assertInsideDirectory } from "./security.js";
+import type { DesignPage, DesignProviderId } from "./providers/types.js";
 import type { SidebarPage } from "./types.js";
 
 export interface FlowProject {
   id: string;
+  provider?: DesignProviderId;
   teamId?: string;
   name?: string;
 }
 
 export interface FlowNode {
+  provider: DesignProviderId;
+  projectId: string;
   pageId: string;
   name: string;
   pageUrl: string;
@@ -23,13 +27,17 @@ export interface FlowEdge {
   id: string;
   fromPageId: string;
   toPageId: string;
+  fromProvider?: DesignProviderId;
+  fromProjectId?: string;
+  toProvider?: DesignProviderId;
+  toProjectId?: string;
   label?: string;
   description?: string;
   condition?: string;
 }
 
 export interface FlowDocument {
-  version: 1;
+  version: 2;
   project: FlowProject;
   sourceUrl: string;
   updatedAt: string;
@@ -54,8 +62,8 @@ function validPageUrl(value: unknown): value is string {
 
 export function createEmptyFlow(project: FlowProject, sourceUrl: string): FlowDocument {
   return {
-    version: 1,
-    project: { ...project },
+    version: 2,
+    project: { ...project, provider: project.provider || "lanhu" },
     sourceUrl,
     updatedAt: new Date().toISOString(),
     nodes: [],
@@ -63,10 +71,11 @@ export function createEmptyFlow(project: FlowProject, sourceUrl: string): FlowDo
   };
 }
 
-export function flowFilePath(flowDir: string, projectId: string): string {
+export function flowFilePath(flowDir: string, projectId: string, provider: DesignProviderId = "lanhu"): string {
+  const prefix = provider === "lanhu" ? "" : `${provider}_`;
   const filename = /^[A-Za-z0-9_-]+$/.test(projectId) && projectId.length > 0
-    ? `${projectId}.json`
-    : `${createHash("sha256").update(projectId).digest("hex").slice(0, 12)}.json`;
+    ? `${prefix}${projectId}.json`
+    : `${prefix}${createHash("sha256").update(`${provider}:${projectId}`).digest("hex").slice(0, 12)}.json`;
   return assertInsideDirectory(join(flowDir, filename), flowDir);
 }
 
@@ -76,13 +85,14 @@ function parseFlow(value: unknown, projectId: string): FlowDocument {
   const project = record.project;
   const nodes = record.nodes;
   const edges = record.edges;
-  if (record.version !== 1 || !project || typeof project !== "object" || !Array.isArray(nodes) || !Array.isArray(edges) || typeof record.sourceUrl !== "string" || typeof record.updatedAt !== "string") {
+  if ((record.version !== 1 && record.version !== 2) || !project || typeof project !== "object" || !Array.isArray(nodes) || !Array.isArray(edges) || typeof record.sourceUrl !== "string" || typeof record.updatedAt !== "string") {
     throw new McpError("FLOW_INVALID", "本地流程文件版本或字段无效。", "修复或移走该流程文件后重试。");
   }
   const projectRecord = project as Record<string, unknown>;
   if (projectRecord.id !== projectId || typeof projectRecord.id !== "string") {
     throw new McpError("FLOW_INVALID", "本地流程文件项目 ID 不匹配。", "修复或移走该流程文件后重试。");
   }
+  const provider: DesignProviderId = projectRecord.provider === "figma" || projectRecord.provider === "mockplus" ? projectRecord.provider : "lanhu";
   for (const node of nodes) {
     if (!node || typeof node !== "object") throw new McpError("FLOW_INVALID", "本地流程节点无效。", "修复或移走该流程文件后重试。");
     const item = node as Record<string, unknown>;
@@ -97,11 +107,22 @@ function parseFlow(value: unknown, projectId: string): FlowDocument {
       throw new McpError("FLOW_INVALID", "本地流程连线字段无效。", "修复或移走该流程文件后重试。");
     }
   }
-  return JSON.parse(JSON.stringify(value)) as FlowDocument;
+  const migrated = JSON.parse(JSON.stringify(value)) as FlowDocument & { version: 1 | 2 };
+  migrated.version = 2;
+  migrated.project = { ...migrated.project, provider };
+  migrated.nodes = migrated.nodes.map((node) => ({ ...node, provider: node.provider || provider, projectId: node.projectId || projectId }));
+  migrated.edges = migrated.edges.map((edge) => ({
+    ...edge,
+    fromProvider: edge.fromProvider || provider,
+    fromProjectId: edge.fromProjectId || projectId,
+    toProvider: edge.toProvider || provider,
+    toProjectId: edge.toProjectId || projectId,
+  }));
+  return migrated;
 }
 
-export async function readFlow(flowDir: string, projectId: string): Promise<FlowDocument> {
-  const path = flowFilePath(flowDir, projectId);
+export async function readFlow(flowDir: string, projectId: string, provider: DesignProviderId = "lanhu"): Promise<FlowDocument> {
+  const path = flowFilePath(flowDir, projectId, provider);
   try {
     const text = await readFile(path, "utf8");
     try {
@@ -118,7 +139,7 @@ export async function readFlow(flowDir: string, projectId: string): Promise<Flow
 }
 
 export async function writeFlow(flowDir: string, flow: FlowDocument): Promise<string> {
-  const path = flowFilePath(flowDir, flow.project.id);
+  const path = flowFilePath(flowDir, flow.project.id, flow.project.provider || "lanhu");
   const stem = basename(path, ".json");
   const temporaryPath = assertInsideDirectory(join(flowDir, `.${stem}.${randomUUID()}.tmp`), flowDir);
   const document: FlowDocument = { ...flow, updatedAt: new Date().toISOString() };
@@ -132,8 +153,15 @@ export async function writeFlow(flowDir: string, flow: FlowDocument): Promise<st
   return path;
 }
 
-function nodeFromPage(page: SidebarPage): FlowNode {
+function pageIdentity(page: SidebarPage | DesignPage, flow: FlowDocument): { provider: DesignProviderId; projectId: string } {
+  const candidate = page as Partial<DesignPage>;
+  return { provider: candidate.provider || flow.project.provider || "lanhu", projectId: candidate.projectId || flow.project.id };
+}
+
+function nodeFromPage(page: SidebarPage | DesignPage, identity: { provider: DesignProviderId; projectId: string }): FlowNode {
   return {
+    provider: identity.provider,
+    projectId: identity.projectId,
     pageId: page.id,
     name: page.name,
     pageUrl: page.pageUrl,
@@ -142,31 +170,38 @@ function nodeFromPage(page: SidebarPage): FlowNode {
   };
 }
 
-function edgeId(fromPageId: string, toPageId: string, label?: string): string {
-  return `e_${createHash("sha256").update(JSON.stringify([fromPageId, toPageId, label || ""])).digest("hex").slice(0, 16)}`;
+function edgeId(from: { provider: DesignProviderId; projectId: string; id: string }, to: { provider: DesignProviderId; projectId: string; id: string }, label?: string): string {
+  return `e_${createHash("sha256").update(JSON.stringify([from.provider, from.projectId, from.id, to.provider, to.projectId, to.id, label || ""])).digest("hex").slice(0, 16)}`;
 }
 
-export function upsertFlowConnection(flow: FlowDocument, fromPage: SidebarPage, toPage: SidebarPage, options: FlowEdgeOptions = {}): FlowDocument {
+export function upsertFlowConnection(flow: FlowDocument, fromPage: SidebarPage | DesignPage, toPage: SidebarPage | DesignPage, options: FlowEdgeOptions = {}): FlowDocument {
   const nodes = [...flow.nodes];
   for (const page of [fromPage, toPage]) {
-    const index = nodes.findIndex((node) => node.pageId === page.id);
-    const node = nodeFromPage(page);
+    const identity = pageIdentity(page, flow);
+    const index = nodes.findIndex((node) => node.pageId === page.id && node.provider === identity.provider && node.projectId === identity.projectId);
+    const node = nodeFromPage(page, identity);
     if (index < 0) nodes.push(node);
     else nodes[index] = node;
   }
   const label = optionalText(options.label);
   const description = optionalText(options.description);
   const condition = optionalText(options.condition);
-  const id = edgeId(fromPage.id, toPage.id, label);
+  const from = { ...pageIdentity(fromPage, flow), id: fromPage.id };
+  const to = { ...pageIdentity(toPage, flow), id: toPage.id };
+  const id = edgeId(from, to, label);
   const edge: FlowEdge = {
     id,
     fromPageId: fromPage.id,
     toPageId: toPage.id,
+    fromProvider: from.provider,
+    fromProjectId: from.projectId,
+    toProvider: to.provider,
+    toProjectId: to.projectId,
     ...(label ? { label } : {}),
     ...(description ? { description } : {}),
     ...(condition ? { condition } : {}),
   };
-  const existingIndex = flow.edges.findIndex((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label || ""));
+  const existingIndex = flow.edges.findIndex((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.fromProvider || flow.project.provider || "lanhu") === from.provider && (item.fromProjectId || flow.project.id) === from.projectId && (item.toProvider || flow.project.provider || "lanhu") === to.provider && (item.toProjectId || flow.project.id) === to.projectId && (item.label || "") === (label || ""));
   const edges = [...flow.edges];
   if (existingIndex >= 0) {
     if (options.replace === true) edges[existingIndex] = edge;

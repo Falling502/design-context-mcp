@@ -12,6 +12,8 @@ import { buildFlowContext } from "./flow-context.js";
 import { readFlow, upsertFlowConnection, writeFlow, type FlowDocument } from "./flow-store.js";
 import { assertTrustedPageUrl } from "./security.js";
 import type { AssetKind, PageSummary, SidebarPage, SidebarSummary } from "./types.js";
+import { assertProviderUrl, detectProvider, getProvider } from "./providers/registry.js";
+import type { DesignPage, DesignProviderId, DesignSidebar } from "./providers/types.js";
 
 export interface ServerDependencies {
   manager?: BrowserManager;
@@ -116,7 +118,7 @@ function refreshFlow(flow: FlowDocument, sidebar: SidebarSummary, sourceUrl: str
     sourceUrl,
     nodes: flow.nodes.map((node) => {
       const page = pages.get(node.pageId);
-      return page ? { pageId: page.id, name: page.name, pageUrl: page.pageUrl, ...(page.thumbnailUrl ? { thumbnailUrl: page.thumbnailUrl } : {}), groupPath: [...page.groupPath] } : node;
+      return page ? { ...node, provider: node.provider || "lanhu", projectId: node.projectId || sidebar.project.id, pageId: page.id, name: page.name, pageUrl: page.pageUrl, ...(page.thumbnailUrl ? { thumbnailUrl: page.thumbnailUrl } : {}), groupPath: [...page.groupPath] } : node;
     }),
   };
 }
@@ -127,6 +129,59 @@ function pageOrThrow(sidebar: SidebarSummary, pageId: string): SidebarPage {
     throw new McpError("PAGE_NOT_FOUND", `页面 ${pageId} 不属于当前项目。`, "先调用 lanhu_list_sidebar 选择页面 ID。", `当前项目共有 ${sidebar.pages.length} 个页面。`);
   }
   return page;
+}
+
+const providerSchema = z.enum(["auto", "lanhu", "figma", "mockplus"]).default("auto");
+
+function resolveProvider(rawUrl: string, requested?: "auto" | DesignProviderId): DesignProviderId {
+  const detected = detectProvider(rawUrl);
+  if (!detected) throw new McpError("INVALID_URL", "页面 URL 不属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 的 HTTPS 页面链接。");
+  if (!requested || requested === "auto") return detected;
+  assertProviderUrl(requested, rawUrl);
+  return requested;
+}
+
+function designSidebarForPage(page: LoadedPage, sourceUrl: string, provider: DesignProviderId, options?: { includeThumbnails?: boolean; includeEmptyGroups?: boolean }): DesignSidebar {
+  const adapter = getProvider(provider);
+  const sourcePage = page.url === sourceUrl ? page : { ...page, url: sourceUrl } as LoadedPage;
+  return adapter.extractSidebar({ page: sourcePage, ...options });
+}
+
+function legacySidebar(sidebar: DesignSidebar): SidebarSummary {
+  return {
+    sourceUrl: sidebar.sourceUrl,
+    stageUrl: sidebar.sourceUrl,
+    project: { id: sidebar.project.id, ...(sidebar.project.teamId ? { teamId: sidebar.project.teamId } : {}), ...(sidebar.project.name ? { name: sidebar.project.name } : {}) },
+    activePageId: sidebar.activePageId,
+    groups: sidebar.groups,
+    pages: sidebar.pages.map((page) => ({
+      id: page.id,
+      name: page.name,
+      pageUrl: page.pageUrl,
+      ...(page.thumbnailUrl ? { thumbnailUrl: page.thumbnailUrl } : {}),
+      ...(page.width === undefined ? {} : { width: page.width }),
+      ...(page.height === undefined ? {} : { height: page.height }),
+      groupId: page.groupPath.join("/") || "unassigned",
+      groupPath: [...page.groupPath],
+      selected: page.selected,
+    })),
+    warnings: [...sidebar.warnings],
+  };
+}
+
+function designPageOrThrow(sidebar: DesignSidebar, pageId: string): DesignPage {
+  const page = sidebar.pages.find((item) => item.id === pageId);
+  if (!page) throw new McpError("PAGE_NOT_FOUND", `页面 ${pageId} 不属于当前项目。`, "先调用 design_list_pages 选择页面 ID。", `当前项目共有 ${sidebar.pages.length} 个页面。`);
+  return page;
+}
+
+function designProjectIdFromUrl(rawUrl: string, provider: DesignProviderId): string | undefined {
+  const url = assertProviderUrl(provider, rawUrl);
+  if (provider === "figma") return url.pathname.match(/\/design\/([^/]+)/)?.[1];
+  if (provider === "mockplus") return url.pathname.match(/\/app\/([^/]+)/)?.[1];
+  const query = new URLSearchParams(url.search);
+  for (const [key, value] of new URLSearchParams(url.hash.split("?")[1] || "")) query.set(key, value);
+  return query.get("pid") || query.get("project_id") || undefined;
 }
 
 export function createMcpServer(deps: ServerDependencies = {}): McpServer {
@@ -321,6 +376,144 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const projectId = projectIdFromUrl(projectUrl);
     if (!projectId) throw new McpError("SIDEBAR_UNAVAILABLE", "URL 中缺少项目 ID。", "传入包含 pid 或 project_id 的蓝湖项目 URL。");
     return { content: [textContent(buildFlowContext(await readFlow(config.flowDir, projectId), undefined, pageIds))] };
+  }));
+
+  server.registerTool("design_list_pages", {
+    title: "读取设计平台页面",
+    description: "统一读取 Lanhu、Figma 或 Mockplus 的页面树和页面选择信息。",
+    inputSchema: {
+      url: pageUrlSchema,
+      provider: providerSchema,
+      includeThumbnails: z.boolean().default(true),
+      includeEmptyGroups: z.boolean().default(true),
+    },
+  }, async ({ url, provider, includeThumbnails, includeEmptyGroups }) => safely(async () => withPage(manager, url, async (page) => {
+    const resolved = resolveProvider(url, provider);
+    const sidebar = designSidebarForPage(page, url, resolved, { includeThumbnails, includeEmptyGroups });
+    return { content: [textContent(sidebar)] };
+  })));
+
+  server.registerTool("design_read_page", {
+    title: "读取设计平台页面",
+    description: "统一读取 Lanhu、Figma 或 Mockplus 页面摘要、链接和资源。",
+    inputSchema: {
+      url: pageUrlSchema,
+      provider: providerSchema,
+      includeAssets: z.boolean().default(true),
+      maxTextLength: z.number().int().min(1).max(100_000).default(20_000),
+    },
+  }, async ({ url, provider, includeAssets, maxTextLength }) => safely(async () => withPage(manager, url, async (page) => {
+    const resolved = resolveProvider(url, provider);
+    return { content: [textContent({ provider: resolved, ...readSummary(page, includeAssets, true, maxTextLength) })] };
+  })));
+
+  server.registerTool("design_capture_page", {
+    title: "截取设计平台页面",
+    description: "统一返回 Lanhu、Figma 或 Mockplus 页面实际渲染截图。",
+    inputSchema: {
+      url: pageUrlSchema,
+      provider: providerSchema,
+      fullPage: z.boolean().default(true),
+      width: z.number().int().min(320).max(4096).optional(),
+      height: z.number().int().min(320).max(4096).optional(),
+    },
+  }, async ({ url, provider, fullPage, width, height }) => safely(async () => withPage(manager, url, async (page) => {
+    const resolved = resolveProvider(url, provider);
+    const screenshot = await page.screenshot(fullPage);
+    const dimensions = pngDimensions(screenshot);
+    return { content: [textContent({ provider: resolved, url: page.url, title: page.title, screenshot: dimensions }), { type: "image" as const, data: screenshot.toString("base64"), mimeType: "image/png" }] };
+  }, { viewport: { width: width ?? config.viewport.width, height: height ?? config.viewport.height } })));
+
+  server.registerTool("design_list_assets", {
+    title: "列出设计平台资源",
+    description: "统一发现 Lanhu、Figma 或 Mockplus 页面使用的图片、SVG、字体和图标。",
+    inputSchema: {
+      url: pageUrlSchema,
+      provider: providerSchema,
+      kinds: z.array(assetKinds).optional(),
+      includeNetworkResources: z.boolean().default(true),
+    },
+  }, async ({ url, provider, kinds, includeNetworkResources }) => safely(async () => withPage(manager, url, async (page) => {
+    const resolved = resolveProvider(url, provider);
+    const assets = extractAssets({ html: page.html, performanceUrls: includeNetworkResources ? page.performanceUrls : [], responses: includeNetworkResources ? page.responses : [] });
+    return { content: [textContent({ provider: resolved, url: page.url, assets: filterAssets(assets, kinds as AssetKind[] | undefined) })] };
+  })));
+
+  server.registerTool("design_download_asset", {
+    title: "下载设计平台资源",
+    description: "使用对应平台登录态把图片、SVG、字体或图标保存到本地。",
+    inputSchema: {
+      pageUrl: pageUrlSchema,
+      assetUrl: z.string().url(),
+      provider: providerSchema,
+      filename: z.string().max(200).optional(),
+      overwrite: z.boolean().default(false),
+    },
+  }, async ({ pageUrl, assetUrl, provider, filename, overwrite }) => safely(async () => {
+    const resolved = resolveProvider(pageUrl, provider);
+    return { content: [textContent({ provider: resolved, ...(await downloadAsset({ manager, pageUrl, assetUrl, filename, overwrite, config })) })] };
+  }));
+
+  server.registerTool("design_connect_pages", {
+    title: "连接设计平台页面",
+    description: "在统一本地流程中连接 Lanhu、Figma 或 Mockplus 页面，并保存自然语言说明。",
+    inputSchema: {
+      projectUrl: pageUrlSchema,
+      provider: providerSchema,
+      fromPageId: z.string().min(1),
+      toPageId: z.string().min(1),
+      label: z.string().max(200).optional(),
+      description: z.string().max(5_000).optional(),
+      condition: z.string().max(1_000).optional(),
+      replace: z.boolean().default(false),
+    },
+  }, async ({ projectUrl, provider, fromPageId, toPageId, label, description, condition, replace }) => safely(async () => withPage(manager, projectUrl, async (page) => {
+    const resolved = resolveProvider(projectUrl, provider);
+    const sidebar = designSidebarForPage(page, projectUrl, resolved);
+    const fromPage = designPageOrThrow(sidebar, fromPageId);
+    const toPage = designPageOrThrow(sidebar, toPageId);
+    const base = await readFlow(config.flowDir, sidebar.project.id, resolved);
+    const flow = { ...base, project: { id: sidebar.project.id, provider: resolved, name: sidebar.project.name, teamId: sidebar.project.teamId }, sourceUrl: sidebar.sourceUrl };
+    const updated = upsertFlowConnection(flow, fromPage, toPage, { label, description, condition, replace });
+    const path = await writeFlow(config.flowDir, updated);
+    const edge = updated.edges.find((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label?.trim() || ""));
+    return { content: [textContent({ provider: resolved, path, edge, nodes: updated.nodes, warnings: sidebar.warnings })] };
+  })));
+
+  server.registerTool("design_get_flow", {
+    title: "读取统一设计流程",
+    description: "读取 Lanhu、Figma 或 Mockplus 的本地流程节点和连线。",
+    inputSchema: { projectUrl: pageUrlSchema, provider: providerSchema, includeSidebar: z.boolean().default(true), pageIds: z.array(z.string().min(1)).optional() },
+  }, async ({ projectUrl, provider, includeSidebar, pageIds }) => safely(async () => {
+    const resolved = resolveProvider(projectUrl, provider);
+    if (includeSidebar !== false) {
+      return withPage(manager, projectUrl, async (page) => {
+        const designSidebar = designSidebarForPage(page, projectUrl, resolved);
+        const flow = await readFlow(config.flowDir, designSidebar.project.id, resolved);
+        const context = buildFlowContext(flow, legacySidebar(designSidebar), pageIds);
+        return { content: [textContent({ ...flow, provider: resolved, pages: context.pages, groups: context.groups, edges: context.edges, warnings: context.warnings })] };
+      });
+    }
+    const projectId = designProjectIdFromUrl(projectUrl, resolved);
+    if (!projectId) throw new McpError("PROVIDER_UNAVAILABLE", "URL 中缺少设计项目 ID。", "传入包含项目或文件 ID 的设计平台 URL。");
+    return { content: [textContent({ ...(await readFlow(config.flowDir, projectId, resolved)), warnings: [] })] };
+  }));
+
+  server.registerTool("design_get_flow_context", {
+    title: "获取统一设计流程上下文",
+    description: "返回跨设计平台页面流程的 Mermaid 图和 AI 开发上下文。",
+    inputSchema: { projectUrl: pageUrlSchema, provider: providerSchema, includeSidebar: z.boolean().default(true), pageIds: z.array(z.string().min(1)).optional() },
+  }, async ({ projectUrl, provider, includeSidebar, pageIds }) => safely(async () => {
+    const resolved = resolveProvider(projectUrl, provider);
+    if (includeSidebar !== false) {
+      return withPage(manager, projectUrl, async (page) => {
+        const designSidebar = designSidebarForPage(page, projectUrl, resolved);
+        return { content: [textContent(buildFlowContext(await readFlow(config.flowDir, designSidebar.project.id, resolved), legacySidebar(designSidebar), pageIds))] };
+      });
+    }
+    const projectId = designProjectIdFromUrl(projectUrl, resolved);
+    if (!projectId) throw new McpError("PROVIDER_UNAVAILABLE", "URL 中缺少设计项目 ID。", "传入包含项目或文件 ID 的设计平台 URL。");
+    return { content: [textContent(buildFlowContext(await readFlow(config.flowDir, projectId, resolved), undefined, pageIds))] };
   }));
 
   return server;

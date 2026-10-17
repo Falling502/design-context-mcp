@@ -38,4 +38,28 @@ describe("local Lanhu flow store", () => {
       await rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it("migrates version one Lanhu files in memory", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "lanhu-mcp-flow-v1-"));
+    try {
+      const path = flowFilePath(tempDir, "project-1");
+      await writeFile(path, JSON.stringify({ version: 1, project: { id: "project-1" }, sourceUrl: "source", updatedAt: "2026-01-01T00:00:00.000Z", nodes: [{ pageId: "page-a", name: "首页", pageUrl: pageA.pageUrl, groupPath: [] }], edges: [] }), "utf8");
+      const flow = await readFlow(tempDir, "project-1");
+      expect(flow.version).toBe(2);
+      expect(flow.project.provider).toBe("lanhu");
+      expect(flow.nodes[0]).toMatchObject({ provider: "lanhu", projectId: "project-1" });
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("includes provider and project identity in cross-platform edge IDs", () => {
+    const figmaPage = { ...pageA, provider: "figma" as const, projectId: "shared", groupPath: [] };
+    const mockplusPage = { ...pageB, provider: "mockplus" as const, projectId: "shared", groupPath: [] };
+    const flow = createEmptyFlow({ id: "shared", provider: "figma" }, "source");
+    const edge = upsertFlowConnection(flow, figmaPage, mockplusPage, { label: "下一步" }).edges[0];
+    expect(edge.fromProvider).toBe("figma");
+    expect(edge.toProvider).toBe("mockplus");
+    expect(edge.id).not.toBe(upsertFlowConnection(flow, pageA, pageB, { label: "下一步" }).edges[0].id);
+  });
 });

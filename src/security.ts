@@ -18,6 +18,16 @@ function hostIsLanhuObjectStorage(hostname: string): boolean {
   );
 }
 
+function hostIsDesignPlatform(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  return host === "figma.com" || host.endsWith(".figma.com") || host === "mockplus.cn" || host.endsWith(".mockplus.cn") || host === "mockplus.com" || host.endsWith(".mockplus.com");
+}
+
+function hostIsDesignAsset(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  return hostIsDesignPlatform(host) || /^figma-[a-z0-9-]+\.s3[.-][a-z0-9-]+\.amazonaws\.com$/.test(host) || host.endsWith(".mockpluscdn.com");
+}
+
 function isPrivateIp(hostname: string): boolean {
   const normalized = hostname.toLowerCase();
   const kind = isIP(normalized);
@@ -62,9 +72,17 @@ export function assertTrustedPageUrl(value: string): URL {
   return url;
 }
 
+export function assertTrustedDesignPageUrl(value: string): URL {
+  const url = parseHttpsUrl(value, "INVALID_URL");
+  if (!hostIsLanhu(url.hostname) && !hostIsDesignPlatform(url.hostname)) {
+    throw new McpError("INVALID_URL", "页面 URL 必须属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 的页面链接。");
+  }
+  return url;
+}
+
 export function assertTrustedAssetUrl(value: string): URL {
   const url = parseHttpsUrl(value, "ASSET_NOT_ALLOWED");
-  if (!hostIsLanhu(url.hostname) && !hostIsLanhuObjectStorage(url.hostname)) {
+  if (!hostIsLanhu(url.hostname) && !hostIsLanhuObjectStorage(url.hostname) && !hostIsDesignAsset(url.hostname)) {
     throw new McpError("ASSET_NOT_ALLOWED", "资源 URL 不在蓝湖资源 allowlist 中。", "请先通过 lanhu_list_assets 获取页面资源 URL。");
   }
   return url;

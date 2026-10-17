@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   assertInsideDirectory,
   assertTrustedAssetUrl,
+  assertTrustedDesignPageUrl,
   assertTrustedPageUrl,
   safeFilename,
 } from "../src/security.js";
 
 describe("Lanhu URL security", () => {
+  it("accepts Figma and Mockplus design URLs for unified tools", () => {
+    expect(assertTrustedDesignPageUrl("https://www.figma.com/design/file/name").hostname).toBe("www.figma.com");
+    expect(assertTrustedDesignPageUrl("https://app.mockplus.cn/app/app/design").hostname).toBe("app.mockplus.cn");
+  });
   it("accepts a Lanhu share URL", () => {
     expect(assertTrustedPageUrl("https://lanhuapp.com/web/#/item/project/page").hostname)
       .toBe("lanhuapp.com");

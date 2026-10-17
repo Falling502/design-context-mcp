@@ -3,8 +3,9 @@ import { createInterface } from "node:readline/promises";
 import { chromium, type APIResponse, type Browser, type BrowserContext, type Page } from "playwright";
 import type { AppConfig } from "./config.js";
 import { McpError } from "./errors.js";
-import { assertTrustedAssetUrl, assertTrustedPageUrl } from "./security.js";
+import { assertTrustedAssetUrl, assertTrustedDesignPageUrl } from "./security.js";
 import type { ApiJsonResponse, AssetResponseRecord, PageLink } from "./types.js";
+import { assertProviderUrl, detectProvider, isProviderNavigationApi } from "./providers/registry.js";
 
 export interface AssetRequestResult {
   status: number;
@@ -28,7 +29,7 @@ export interface LoadedPage {
 }
 
 export interface BrowserManager {
-  ensure(): Promise<void>;
+  ensure(url?: string): Promise<void>;
   openPage(url: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage>;
   requestAsset(url: string, referer: string): Promise<AssetRequestResult>;
   close(): Promise<void>;
@@ -74,22 +75,36 @@ async function readPageData(page: Page, config: AppConfig, responses: AssetRespo
 
 export function createBrowserManager(config: AppConfig): BrowserManager {
   let browser: Browser | undefined;
-  let context: BrowserContext | undefined;
+  const contexts = new Map<string, BrowserContext>();
 
-  const ensure = async (): Promise<void> => {
-    if (context) return;
-    if (!existsSync(config.storageStatePath)) {
-      throw new McpError("AUTH_REQUIRED", "没有找到蓝湖登录态。", "先运行 npm run auth 完成浏览器登录。");
+  const storageStateFor = (rawUrl?: string): string => {
+    const provider = rawUrl ? detectProvider(rawUrl) : undefined;
+    if (provider === "figma") {
+      const candidate = config.figmaStorageStatePath || config.storageStatePath;
+      return existsSync(candidate) ? candidate : config.storageStatePath;
+    }
+    if (provider === "mockplus") {
+      const candidate = config.mockplusStorageStatePath || config.storageStatePath;
+      return existsSync(candidate) ? candidate : config.storageStatePath;
+    }
+    return config.storageStatePath;
+  };
+
+  const ensure = async (rawUrl?: string): Promise<void> => {
+    const storageStatePath = storageStateFor(rawUrl);
+    if (contexts.has(storageStatePath)) return;
+    if (!existsSync(storageStatePath)) {
+      throw new McpError("AUTH_REQUIRED", "没有找到设计平台登录态。", "先运行 npm run auth 完成浏览器登录并保存对应平台会话。");
     }
     try {
       const executablePath = config.browserExecutablePath || chromium.executablePath();
       const launchOptions: Parameters<typeof chromium.launch>[0] = { headless: config.headless };
       if (executablePath && existsSync(executablePath)) launchOptions.executablePath = executablePath;
       browser = await chromium.launch(launchOptions);
-      context = await browser.newContext({
-        storageState: config.storageStatePath,
+      contexts.set(storageStatePath, await browser.newContext({
+        storageState: storageStatePath,
         viewport: config.viewport,
-      });
+      }));
     } catch (error) {
       await browser?.close().catch(() => undefined);
       browser = undefined;
@@ -98,16 +113,18 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
   };
 
   const openPage = async (rawUrl: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage> => {
-    const url = assertTrustedPageUrl(rawUrl).toString();
-    await ensure();
-    const page = await context!.newPage();
+    const provider = detectProvider(rawUrl);
+    if (!provider) throw new McpError("INVALID_URL", "页面 URL 不属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 的 HTTPS 页面链接。");
+    const url = assertProviderUrl(provider, rawUrl).toString();
+    await ensure(url);
+    const page = await contexts.get(storageStateFor(url))!.newPage();
     if (options?.viewport) await page.setViewportSize(options.viewport);
     const responseRecords: AssetResponseRecord[] = [];
     const navigationResponsePromises: Promise<ApiJsonResponse | undefined>[] = [];
     page.on("response", (response) => {
       const record = responseRecord(response);
       if (record.status >= 200 && record.status < 400) responseRecords.push(record);
-      if (record.status >= 200 && record.status < 300 && isProjectNavigationApi(record.url)) {
+      if (record.status >= 200 && record.status < 300 && isProviderNavigationApi(record.url) && record.contentType?.toLowerCase().includes("json")) {
         navigationResponsePromises.push((async () => {
           try {
             return { url: record.url, status: record.status, contentType: record.contentType, json: await response.json() };
@@ -139,11 +156,13 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
 
   const requestAsset = async (rawUrl: string, referer: string): Promise<AssetRequestResult> => {
     const url = assertTrustedAssetUrl(rawUrl).toString();
-    assertTrustedPageUrl(referer);
-    await ensure();
+    const provider = detectProvider(referer);
+    if (!provider) throw new McpError("INVALID_URL", "资源来源页面不属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 页面链接。");
+    assertProviderUrl(provider, referer);
+    await ensure(referer);
     let response: APIResponse;
     try {
-      response = await context!.request.get(url, {
+      response = await contexts.get(storageStateFor(referer))!.request.get(url, {
         headers: { referer },
         timeout: config.timeoutMs,
       });
@@ -166,9 +185,9 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
   };
 
   const close = async (): Promise<void> => {
-    await context?.close().catch(() => undefined);
+    await Promise.all([...contexts.values()].map((item) => item.close().catch(() => undefined)));
+    contexts.clear();
     await browser?.close().catch(() => undefined);
-    context = undefined;
     browser = undefined;
   };
 
@@ -176,18 +195,21 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
 }
 
 export async function runAuth(config: AppConfig): Promise<void> {
-  mkdirSync(config.storageStatePath.replace(/[\\/][^\\/]+$/, ""), { recursive: true });
+  const loginUrl = process.env.DESIGN_AUTH_URL || "https://lanhuapp.com/web/#/user/login";
+  const storagePath = process.env.DESIGN_AUTH_STORAGE_STATE || config.storageStatePath;
+  assertTrustedDesignPageUrl(loginUrl);
+  mkdirSync(storagePath.replace(/[\\/][^\\/]+$/, ""), { recursive: true });
   const browser = await chromium.launch({ headless: false });
   const context = await browser.newContext({ viewport: config.viewport });
   const page = await context.newPage();
   try {
-    await page.goto("https://lanhuapp.com/web/#/user/login", { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
-    console.error("请在打开的浏览器窗口中完成蓝湖登录，完成后回到终端按 Enter。登录态只保存到本地 .auth/storage-state.json。");
+    await page.goto(loginUrl, { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
+    console.error(`请在打开的浏览器窗口中完成设计平台登录，完成后回到终端按 Enter。登录态只保存到本地 ${storagePath}。`);
     const readline = createInterface({ input: process.stdin, output: process.stderr });
     await readline.question("");
     readline.close();
-    await context.storageState({ path: config.storageStatePath });
-    console.error(`蓝湖登录态已保存到 ${config.storageStatePath}`);
+    await context.storageState({ path: storagePath });
+    console.error(`设计平台登录态已保存到 ${storagePath}`);
   } finally {
     await context.close();
     await browser.close();

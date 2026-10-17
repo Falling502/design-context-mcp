@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 export interface AppConfig {
   projectRoot: string;
   storageStatePath: string;
+  figmaStorageStatePath?: string;
+  mockplusStorageStatePath?: string;
   downloadDir: string;
   flowDir: string;
   browserExecutablePath?: string;
@@ -50,6 +52,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     projectRoot,
     storageStatePath: resolveFromRoot(projectRoot, get("LANHU_STORAGE_STATE"), ".auth/storage-state.json"),
+    figmaStorageStatePath: resolveFromRoot(projectRoot, get("FIGMA_STORAGE_STATE"), get("LANHU_STORAGE_STATE") || ".auth/storage-state.json"),
+    mockplusStorageStatePath: resolveFromRoot(projectRoot, get("MOCKPLUS_STORAGE_STATE"), get("LANHU_STORAGE_STATE") || ".auth/storage-state.json"),
     downloadDir: resolveFromRoot(projectRoot, get("LANHU_DOWNLOAD_DIR"), "downloads"),
     flowDir: resolveFromRoot(projectRoot, get("LANHU_FLOW_DIR"), ".lanhu/flows"),
     browserExecutablePath: get("LANHU_BROWSER_EXECUTABLE_PATH") || undefined,

@@ -17,6 +17,8 @@ Copy-Item .env.example .env
 
 `.env` 默认使用项目内的 `.auth/storage-state.json` 保存登录态，使用 `downloads/` 保存下载资源，并把本地页面流程保存到 `.lanhu/flows/`。这些运行目录都已加入 `.gitignore`。
 
+Figma 和 Mockplus 默认复用同一个登录态；需要分别登录时，可以把登录态保存到 `.auth/figma-storage-state.json` 和 `.auth/mockplus-storage-state.json`，并设置对应环境变量。
+
 ## 登录蓝湖
 
 运行：
@@ -26,6 +28,16 @@ npm run auth
 ```
 
 浏览器窗口打开后，手动完成蓝湖账号、短信或企业 SSO 登录，回到终端按 Enter。程序会把 storage state 写入 `.auth/storage-state.json`，不会把 Cookie 或 Token 打到日志中。
+
+也可以用同一个命令保存 Figma 或 Mockplus 会话：
+
+```powershell
+$env:DESIGN_AUTH_URL = "https://www.figma.com/login"
+$env:DESIGN_AUTH_STORAGE_STATE = "D:\MCP\lanhu-mcp\.auth\figma-storage-state.json"
+npm run auth
+```
+
+Mockplus 登录时把 `DESIGN_AUTH_URL` 换成 `https://user.mockplus.cn/signin`，并把保存路径换成 `mockplus-storage-state.json`。
 
 ## 构建和启动
 
@@ -49,6 +61,8 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
       "env": {
         "LANHU_PROJECT_ROOT": "D:/MCP/lanhu-mcp",
         "LANHU_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/storage-state.json",
+        "FIGMA_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/figma-storage-state.json",
+        "MOCKPLUS_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/mockplus-storage-state.json",
         "LANHU_DOWNLOAD_DIR": "D:/MCP/lanhu-mcp/downloads",
         "LANHU_FLOW_DIR": "D:/MCP/lanhu-mcp/.lanhu/flows"
       }
@@ -125,12 +139,28 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 
 流程文件默认写入 `.lanhu/flows/<projectId>.json`，可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow` 返回保存的节点和边；`lanhu_get_flow_context` 额外返回 `flowchart LR` Mermaid 图和按页面整理的开发上下文，方便 AI 理解页面模块之间的逻辑。
 
+### Figma 和 Mockplus
+
+三个平台也可以通过统一的 `design_*` 工具调用，`provider` 默认会根据 URL 自动识别：
+
+```json
+{
+  "url": "https://www.figma.com/design/file-key/file-name?node-id=338-4885",
+  "provider": "auto",
+  "includeThumbnails": true
+}
+```
+
+对应工具包括 `design_list_pages`、`design_read_page`、`design_capture_page`、`design_list_assets`、`design_download_asset`、`design_connect_pages`、`design_get_flow` 和 `design_get_flow_context`。Figma 和 Mockplus 页面结构接口受登录态及平台版本影响；无法获得结构化页面树时，工具会返回页面入口、截图能力和明确 warning，不会猜测页面节点。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `LANHU_PROJECT_ROOT` | 当前目录 | `.env`、`.auth` 和下载目录的相对路径基准 |
 | `LANHU_STORAGE_STATE` | `.auth/storage-state.json` | Playwright 登录态文件 |
+| `FIGMA_STORAGE_STATE` | 使用 `LANHU_STORAGE_STATE` | Figma 浏览器登录态文件 |
+| `MOCKPLUS_STORAGE_STATE` | 使用 `LANHU_STORAGE_STATE` | Mockplus 浏览器登录态文件 |
 | `LANHU_DOWNLOAD_DIR` | `downloads` | 资源下载目录 |
 | `LANHU_FLOW_DIR` | `.lanhu/flows` | 页面流程 JSON 目录 |
 | `LANHU_BROWSER_EXECUTABLE_PATH` | Playwright bundled browser | 可选的 Chrome/Chromium 可执行文件路径；Playwright 无头 shell 不可用时可指定系统浏览器 |

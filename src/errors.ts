@@ -10,7 +10,9 @@ export type ErrorCode =
   | "SIDEBAR_UNAVAILABLE"
   | "PAGE_NOT_FOUND"
   | "FLOW_INVALID"
-  | "FLOW_WRITE_FAILED";
+  | "FLOW_WRITE_FAILED"
+  | "PROVIDER_UNAVAILABLE"
+  | "PROVIDER_MISMATCH";
 
 export class McpError extends Error {
   readonly code: ErrorCode;
