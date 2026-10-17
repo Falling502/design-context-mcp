@@ -1,0 +1,60 @@
+import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+export interface AppConfig {
+  projectRoot: string;
+  storageStatePath: string;
+  downloadDir: string;
+  headless: boolean;
+  timeoutMs: number;
+  maxDownloadBytes: number;
+  viewport: { width: number; height: number };
+}
+
+function parseBoolean(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  return ["1", "true", "yes", "on"].includes(value.toLowerCase());
+}
+
+function parseNumber(value: string | undefined, fallback: number, minimum: number, maximum?: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  const clamped = Math.max(minimum, Math.floor(parsed));
+  return maximum === undefined ? clamped : Math.min(maximum, clamped);
+}
+
+function resolveFromRoot(root: string, value: string | undefined, fallback: string): string {
+  const candidate = value || fallback;
+  return resolve(root, candidate.replace(/^~(?=$|[\\/])/, homedir()));
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const projectRoot = resolve(env.LANHU_PROJECT_ROOT || process.cwd());
+  const fileValues: Record<string, string> = {};
+  if (env === process.env) {
+    const envFile = resolve(projectRoot, ".env");
+    if (existsSync(envFile)) {
+      for (const rawLine of readFileSync(envFile, "utf8").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#") || !line.includes("=")) continue;
+        const [key, ...rest] = line.split("=");
+        const value = rest.join("=").trim().replace(/^['"]|['"]$/g, "");
+        if (key.trim()) fileValues[key.trim()] = value;
+      }
+    }
+  }
+  const get = (key: string): string | undefined => env[key] ?? fileValues[key];
+  return {
+    projectRoot,
+    storageStatePath: resolveFromRoot(projectRoot, get("LANHU_STORAGE_STATE"), ".auth/storage-state.json"),
+    downloadDir: resolveFromRoot(projectRoot, get("LANHU_DOWNLOAD_DIR"), "downloads"),
+    headless: parseBoolean(get("LANHU_HEADLESS"), true),
+    timeoutMs: parseNumber(get("LANHU_TIMEOUT_MS"), 30_000, 1_000, 180_000),
+    maxDownloadBytes: parseNumber(get("LANHU_MAX_DOWNLOAD_BYTES"), 50 * 1024 * 1024, 1, 500 * 1024 * 1024),
+    viewport: {
+      width: parseNumber(get("LANHU_DEFAULT_VIEWPORT_WIDTH"), 1_440, 320, 4_096),
+      height: parseNumber(get("LANHU_DEFAULT_VIEWPORT_HEIGHT"), 900, 320, 4_096),
+    },
+  };
+}

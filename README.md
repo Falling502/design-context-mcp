@@ -1,0 +1,132 @@
+# Lanhu MCP
+
+本项目是一个本地运行的蓝湖 MCP 服务。AI 可以读取蓝湖分享页/页面 URL，获得页面结构化摘要和实际截图，发现页面使用的图片、SVG、字体和背景资源，并把指定图标下载到本地。
+
+首版只读，不会评论、上传、删除或修改蓝湖内容。蓝湖登录通过一次 headed Chromium 浏览器完成，MCP 服务之后复用保存的登录态访问私有项目。
+
+## 安装
+
+要求 Node.js 20+。
+
+```powershell
+cd D:\MCP\lanhu-mcp
+npm install
+npx playwright install chromium
+Copy-Item .env.example .env
+```
+
+`.env` 默认使用项目内的 `.auth/storage-state.json` 保存登录态，使用 `downloads/` 保存下载资源。这两个目录都已加入 `.gitignore`。
+
+## 登录蓝湖
+
+运行：
+
+```powershell
+npm run auth
+```
+
+浏览器窗口打开后，手动完成蓝湖账号、短信或企业 SSO 登录，回到终端按 Enter。程序会把 storage state 写入 `.auth/storage-state.json`，不会把 Cookie 或 Token 打到日志中。
+
+## 构建和启动
+
+```powershell
+npm run build
+npm start
+```
+
+MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`。
+
+## 配置客户端
+
+把 [mcp-config.example.json](mcp-config.example.json) 中的 `lanhu` 配置合并到 Claude Desktop、Cursor、Codex 等客户端的 MCP 配置中。示例使用绝对路径：
+
+```json
+{
+  "mcpServers": {
+    "lanhu": {
+      "command": "node",
+      "args": ["D:/MCP/lanhu-mcp/dist/index.js"],
+      "env": {
+        "LANHU_PROJECT_ROOT": "D:/MCP/lanhu-mcp",
+        "LANHU_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/storage-state.json",
+        "LANHU_DOWNLOAD_DIR": "D:/MCP/lanhu-mcp/downloads"
+      }
+    }
+  }
+}
+```
+
+## 给 AI 的使用方式
+
+最直接的调用是把完整蓝湖 URL 传给 `lanhu_open_page`：
+
+```json
+{
+  "url": "https://lanhuapp.com/web/#/item/your-project/your-page",
+  "screenshot": true,
+  "fullPage": true,
+  "includeAssets": true
+}
+```
+
+返回内容按顺序包含页面摘要、资源清单和 PNG image。视觉模型可以直接看到页面；文本模型可以读取标题、尺寸、可见文本、链接和资源元数据。
+
+需要单独浏览资源时使用 `lanhu_list_assets`，它会合并以下来源并去重：
+
+- 图片标签和 `srcset`；
+- 页面内联 SVG；
+- CSS `background-image`；
+- 页面加载的网络图片、SVG 和字体；
+- `link[rel=icon]` 等图标链接。
+
+拿到资源 URL 后调用 `lanhu_download_asset`：
+
+```json
+{
+  "pageUrl": "https://lanhuapp.com/web/#/item/your-project/your-page",
+  "assetUrl": "https://lhcdn.lanhuapp.com/path/icon.svg"
+}
+```
+
+工具会使用同一登录态和 Referer 下载资源，返回绝对路径、MIME、大小和 SHA-256。
+
+辅助工具：
+
+- `lanhu_read_page`：只读取结构化页面摘要；
+- `lanhu_capture_page`：只返回页面 PNG；
+- `lanhu_list_projects`：从已登录首页提取项目链接；
+- `lanhu_list_pages`：从项目页提取画板/页面链接。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LANHU_PROJECT_ROOT` | 当前目录 | `.env`、`.auth` 和下载目录的相对路径基准 |
+| `LANHU_STORAGE_STATE` | `.auth/storage-state.json` | Playwright 登录态文件 |
+| `LANHU_DOWNLOAD_DIR` | `downloads` | 资源下载目录 |
+| `LANHU_HEADLESS` | `true` | MCP 调用时是否无头运行 Chromium |
+| `LANHU_TIMEOUT_MS` | `30000` | 页面和资源请求超时 |
+| `LANHU_MAX_DOWNLOAD_BYTES` | `52428800` | 单个资源最大字节数（50 MiB） |
+| `LANHU_DEFAULT_VIEWPORT_WIDTH` | `1440` | 默认视口宽度 |
+| `LANHU_DEFAULT_VIEWPORT_HEIGHT` | `900` | 默认视口高度 |
+
+工具只接受 HTTPS 蓝湖主域/子域页面；下载资源只接受蓝湖 CDN 和蓝湖对象存储 allowlist。输入外部 URL、内网地址或越界文件名会返回结构化错误。
+
+## 测试
+
+```powershell
+npm test
+npm run build
+git diff --check
+```
+
+默认测试不访问真实蓝湖。需要真实页面 smoke test 时，先运行 `npm run auth`，再设置 `LANHU_LIVE_TEST=1`、`LANHU_TEST_PAGE_URL` 和 `LANHU_STORAGE_STATE` 后执行：
+
+```powershell
+$env:LANHU_LIVE_TEST = "1"
+$env:LANHU_TEST_PAGE_URL = "https://lanhuapp.com/web/#/item/your-project/your-page"
+$env:LANHU_STORAGE_STATE = "D:\MCP\lanhu-mcp\.auth\storage-state.json"
+npm test -- --run tests/live.test.ts
+```
+
+如果蓝湖页面需要特定团队权限，使用有权限的账号重新执行 `npm run auth` 即可。
