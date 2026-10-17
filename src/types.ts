@@ -1,0 +1,55 @@
+export type AssetKind = "image" | "svg" | "font" | "background" | "other";
+export type AssetSource = "img" | "svg" | "css-background" | "link" | "network";
+
+export interface AssetResponseRecord {
+  url: string;
+  status: number;
+  contentType?: string;
+  bytes?: number;
+}
+
+export interface AssetSummary {
+  id: string;
+  url: string;
+  kind: AssetKind;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  source: AssetSource;
+  downloadable: boolean;
+  warnings?: string[];
+}
+
+export interface AssetExtractionInput {
+  html: string;
+  performanceUrls: string[];
+  responses: AssetResponseRecord[];
+}
+
+export interface PageLink {
+  href: string;
+  text: string;
+}
+
+export interface PageDomInput {
+  url: string;
+  title: string;
+  text: string;
+  links: PageLink[];
+  viewport: { width: number; height: number };
+  assets: AssetSummary[];
+  maxTextLength?: number;
+  warnings?: string[];
+}
+
+export interface PageSummary {
+  url: string;
+  title: string;
+  pageId: string | null;
+  viewport: { width: number; height: number };
+  text: string;
+  links: PageLink[];
+  assets: AssetSummary[];
+  warnings: string[];
+}
