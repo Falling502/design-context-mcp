@@ -48,4 +48,16 @@ describe("downloadAsset", () => {
       config: { downloadDir, maxDownloadBytes: 10 } as any,
     })).rejects.toMatchObject({ code: "DOWNLOAD_TOO_LARGE" });
   });
+
+  it("accepts a supported provider page as the asset referer", async () => {
+    const downloadDir = await mkdtemp(join(tmpdir(), "design-mcp-download-"));
+    tempDirs.push(downloadDir);
+    const result = await downloadAsset({
+      manager: { requestAsset: async () => ({ status: 200, contentType: "image/png", body: Buffer.from("png") }) } as any,
+      pageUrl: "https://www.figma.com/design/file-123/Coffee",
+      assetUrl: "https://figma-alpha-api.s3-us-west-2.amazonaws.com/export/icon.png",
+      config: { downloadDir, maxDownloadBytes: 1024 } as any,
+    });
+    expect(result.filename).toBe("icon.png");
+  });
 });

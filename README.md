@@ -137,7 +137,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 }
 ```
 
-流程文件默认写入 `.lanhu/flows/<projectId>.json`，可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow` 返回保存的节点和边；`lanhu_get_flow_context` 额外返回 `flowchart LR` Mermaid 图和按页面整理的开发上下文，方便 AI 理解页面模块之间的逻辑。
+流程文件默认写入 `.lanhu/flows/<projectId>.json`；Figma 和 Mockplus 会使用带平台前缀的文件名，避免项目 ID 冲突。可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow` 返回保存的节点和边；`lanhu_get_flow_context` 额外返回 `flowchart LR` Mermaid 图和按页面整理的开发上下文，方便 AI 理解页面模块之间的逻辑。
 
 ### Figma 和 Mockplus
 
