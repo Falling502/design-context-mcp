@@ -118,6 +118,38 @@ export function extractAssets(input: AssetExtractionInput): AssetSummary[] {
   return [...byUrl.values()];
 }
 
+export function extractJsonAssetUrls(value: unknown, limit = 500): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const visit = (current: unknown, depth: number): void => {
+    if (result.length >= limit || depth > 8) return;
+    if (typeof current === "string") {
+      try {
+        const url = new URL(current);
+        if (url.protocol !== "https:" || seen.has(url.toString())) return;
+        const candidate = url.toString();
+        const path = url.pathname.toLowerCase();
+        if (mimeFromUrl(candidate) || /(?:image|icon|asset|thumbnail|export|upload|resource)/i.test(path)) {
+          seen.add(candidate);
+          result.push(candidate);
+        }
+      } catch {
+        // Ignore non-URL JSON strings.
+      }
+      return;
+    }
+    if (Array.isArray(current)) {
+      for (const item of current) visit(item, depth + 1);
+      return;
+    }
+    if (current && typeof current === "object") {
+      for (const item of Object.values(current)) visit(item, depth + 1);
+    }
+  };
+  visit(value, 0);
+  return result;
+}
+
 export function filterAssets(assets: AssetSummary[], kinds?: AssetKind[]): AssetSummary[] {
   if (!kinds || kinds.length === 0) return assets;
   return assets.filter((asset) => kinds.includes(asset.kind));

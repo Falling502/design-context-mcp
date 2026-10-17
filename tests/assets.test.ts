@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractAssets } from "../src/assets.js";
+import { extractAssets, extractJsonAssetUrls } from "../src/assets.js";
 
 describe("page asset extraction", () => {
   it("deduplicates img, background, and network references", () => {
@@ -21,5 +21,11 @@ describe("page asset extraction", () => {
     expect(assets).toHaveLength(1);
     expect(assets[0].kind).toBe("svg");
     expect(assets[0].downloadable).toBe(false);
+  });
+
+  it("finds icon URLs nested in provider JSON without returning arbitrary strings", () => {
+    const urls = extractJsonAssetUrls({ image: "https://cdn.example.com/export/icon.svg", title: "页面标题", nested: [{ thumbnail: "https://cdn.example.com/thumb.png" }] });
+    expect(urls).toEqual(["https://cdn.example.com/export/icon.svg", "https://cdn.example.com/thumb.png"]);
+    expect(urls).not.toContain("页面标题");
   });
 });

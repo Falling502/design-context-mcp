@@ -5,7 +5,7 @@ import { createBrowserManager, type BrowserManager, type LoadedPage } from "./br
 import { loadConfig, type AppConfig } from "./config.js";
 import { downloadAsset } from "./downloads.js";
 import { errorToJson, McpError } from "./errors.js";
-import { extractAssets, filterAssets } from "./assets.js";
+import { extractAssets, extractJsonAssetUrls, filterAssets } from "./assets.js";
 import { readPageDom } from "./page-reader.js";
 import { extractSidebar } from "./sidebar.js";
 import { buildFlowContext } from "./flow-context.js";
@@ -438,7 +438,8 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     },
   }, async ({ url, provider, kinds, includeNetworkResources }) => safely(async () => withPage(manager, url, async (page) => {
     const resolved = resolveProvider(url, provider);
-    const assets = extractAssets({ html: page.html, performanceUrls: includeNetworkResources ? page.performanceUrls : [], responses: includeNetworkResources ? page.responses : [] });
+    const apiAssetUrls = includeNetworkResources ? (page.apiResponses || []).flatMap((response) => extractJsonAssetUrls(response.json)) : [];
+    const assets = extractAssets({ html: page.html, performanceUrls: includeNetworkResources ? [...page.performanceUrls, ...apiAssetUrls] : [], responses: includeNetworkResources ? page.responses : [] });
     return { content: [textContent({ provider: resolved, url: page.url, assets: filterAssets(assets, kinds as AssetKind[] | undefined) })] };
   })));
 
