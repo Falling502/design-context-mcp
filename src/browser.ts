@@ -28,7 +28,7 @@ export interface LoadedPage {
 
 export interface BrowserManager {
   ensure(): Promise<void>;
-  openPage(url: string): Promise<LoadedPage>;
+  openPage(url: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage>;
   requestAsset(url: string, referer: string): Promise<AssetRequestResult>;
   close(): Promise<void>;
 }
@@ -84,10 +84,11 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     }
   };
 
-  const openPage = async (rawUrl: string): Promise<LoadedPage> => {
+  const openPage = async (rawUrl: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage> => {
     const url = assertTrustedPageUrl(rawUrl).toString();
     await ensure();
     const page = await context!.newPage();
+    if (options?.viewport) await page.setViewportSize(options.viewport);
     const responseRecords: AssetResponseRecord[] = [];
     page.on("response", (response) => {
       const record = responseRecord(response);
