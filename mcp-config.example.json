@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "lanhu": {
+      "command": "node",
+      "args": ["D:/MCP/lanhu-mcp/dist/index.js"],
+      "env": {
+        "LANHU_PROJECT_ROOT": "D:/MCP/lanhu-mcp",
+        "LANHU_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/storage-state.json",
+        "LANHU_DOWNLOAD_DIR": "D:/MCP/lanhu-mcp/downloads",
+        "LANHU_HEADLESS": "true"
+      }
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 export interface AppConfig {
@@ -30,16 +31,30 @@ function resolveFromRoot(root: string, value: string | undefined, fallback: stri
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const projectRoot = resolve(env.LANHU_PROJECT_ROOT || process.cwd());
+  const fileValues: Record<string, string> = {};
+  if (env === process.env) {
+    const envFile = resolve(projectRoot, ".env");
+    if (existsSync(envFile)) {
+      for (const rawLine of readFileSync(envFile, "utf8").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#") || !line.includes("=")) continue;
+        const [key, ...rest] = line.split("=");
+        const value = rest.join("=").trim().replace(/^['"]|['"]$/g, "");
+        if (key.trim()) fileValues[key.trim()] = value;
+      }
+    }
+  }
+  const get = (key: string): string | undefined => env[key] ?? fileValues[key];
   return {
     projectRoot,
-    storageStatePath: resolveFromRoot(projectRoot, env.LANHU_STORAGE_STATE, ".auth/storage-state.json"),
-    downloadDir: resolveFromRoot(projectRoot, env.LANHU_DOWNLOAD_DIR, "downloads"),
-    headless: parseBoolean(env.LANHU_HEADLESS, true),
-    timeoutMs: parseNumber(env.LANHU_TIMEOUT_MS, 30_000, 1_000, 180_000),
-    maxDownloadBytes: parseNumber(env.LANHU_MAX_DOWNLOAD_BYTES, 50 * 1024 * 1024, 1, 500 * 1024 * 1024),
+    storageStatePath: resolveFromRoot(projectRoot, get("LANHU_STORAGE_STATE"), ".auth/storage-state.json"),
+    downloadDir: resolveFromRoot(projectRoot, get("LANHU_DOWNLOAD_DIR"), "downloads"),
+    headless: parseBoolean(get("LANHU_HEADLESS"), true),
+    timeoutMs: parseNumber(get("LANHU_TIMEOUT_MS"), 30_000, 1_000, 180_000),
+    maxDownloadBytes: parseNumber(get("LANHU_MAX_DOWNLOAD_BYTES"), 50 * 1024 * 1024, 1, 500 * 1024 * 1024),
     viewport: {
-      width: parseNumber(env.LANHU_DEFAULT_VIEWPORT_WIDTH, 1_440, 320, 4_096),
-      height: parseNumber(env.LANHU_DEFAULT_VIEWPORT_HEIGHT, 900, 320, 4_096),
+      width: parseNumber(get("LANHU_DEFAULT_VIEWPORT_WIDTH"), 1_440, 320, 4_096),
+      height: parseNumber(get("LANHU_DEFAULT_VIEWPORT_HEIGHT"), 900, 320, 4_096),
     },
   };
 }
