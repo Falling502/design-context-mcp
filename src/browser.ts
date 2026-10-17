@@ -4,7 +4,7 @@ import { chromium, type APIResponse, type Browser, type BrowserContext, type Pag
 import type { AppConfig } from "./config.js";
 import { McpError } from "./errors.js";
 import { assertTrustedAssetUrl, assertTrustedPageUrl } from "./security.js";
-import type { AssetResponseRecord, PageLink } from "./types.js";
+import type { ApiJsonResponse, AssetResponseRecord, PageLink } from "./types.js";
 
 export interface AssetRequestResult {
   status: number;
@@ -22,6 +22,7 @@ export interface LoadedPage {
   viewport: { width: number; height: number };
   performanceUrls: string[];
   responses: AssetResponseRecord[];
+  apiResponses: ApiJsonResponse[];
   screenshot(fullPage: boolean): Promise<Buffer>;
   close(): Promise<void>;
 }
@@ -35,6 +36,15 @@ export interface BrowserManager {
 
 type ResponseLike = Pick<APIResponse, "headers" | "status" | "url">;
 
+export function isProjectNavigationApi(rawUrl: string): boolean {
+  try {
+    const path = new URL(rawUrl).pathname;
+    return path === "/api/project/project_sectors" || path === "/api/project/images" || path === "/api/project/multi_info";
+  } catch {
+    return false;
+  }
+}
+
 function responseRecord(response: ResponseLike): AssetResponseRecord {
   const headers = response.headers();
   const rawLength = headers["content-length"];
@@ -47,7 +57,7 @@ function responseRecord(response: ResponseLike): AssetResponseRecord {
   };
 }
 
-async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[]): Promise<Omit<LoadedPage, "screenshot" | "close">> {
+async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close">> {
   const [html, title, text, links, performanceUrls] = await Promise.all([
     page.content(),
     page.title().catch(() => ""),
@@ -59,7 +69,7 @@ async function readPageData(page: Page, config: AppConfig, responses: AssetRespo
     page.evaluate(() => performance.getEntriesByType("resource").map((entry) => (entry as PerformanceResourceTiming).name)).catch(() => [] as string[]),
   ]);
   const viewport = page.viewportSize() || { width: config.viewport.width, height: config.viewport.height };
-  return { url: page.url(), title, html, text, links, viewport, performanceUrls, responses };
+  return { url: page.url(), title, html, text, links, viewport, performanceUrls, responses, apiResponses };
 }
 
 export function createBrowserManager(config: AppConfig): BrowserManager {
@@ -93,9 +103,19 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     const page = await context!.newPage();
     if (options?.viewport) await page.setViewportSize(options.viewport);
     const responseRecords: AssetResponseRecord[] = [];
+    const navigationResponsePromises: Promise<ApiJsonResponse | undefined>[] = [];
     page.on("response", (response) => {
       const record = responseRecord(response);
       if (record.status >= 200 && record.status < 400) responseRecords.push(record);
+      if (record.status >= 200 && record.status < 300 && isProjectNavigationApi(record.url)) {
+        navigationResponsePromises.push((async () => {
+          try {
+            return { url: record.url, status: record.status, contentType: record.contentType, json: await response.json() };
+          } catch {
+            return undefined;
+          }
+        })());
+      }
     });
     try {
       const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
@@ -103,7 +123,8 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
         throw new McpError("PAGE_LOAD_FAILED", `蓝湖页面返回 HTTP ${response.status()}。`, "确认当前账号有权限访问该页面。");
       }
       await page.waitForLoadState("networkidle", { timeout: Math.min(2_000, config.timeoutMs) }).catch(() => undefined);
-      const data = await readPageData(page, config, responseRecords);
+      const apiResponses = (await Promise.all(navigationResponsePromises)).filter((item): item is ApiJsonResponse => item !== undefined);
+      const data = await readPageData(page, config, responseRecords, apiResponses);
       return {
         ...data,
         screenshot: (fullPage) => page.screenshot({ type: "png", fullPage }),

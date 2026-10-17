@@ -6,7 +6,11 @@ export type ErrorCode =
   | "ASSET_NOT_ALLOWED"
   | "DOWNLOAD_TOO_LARGE"
   | "DOWNLOAD_FAILED"
-  | "BROWSER_UNAVAILABLE";
+  | "BROWSER_UNAVAILABLE"
+  | "SIDEBAR_UNAVAILABLE"
+  | "PAGE_NOT_FOUND"
+  | "FLOW_INVALID"
+  | "FLOW_WRITE_FAILED";
 
 export class McpError extends Error {
   readonly code: ErrorCode;

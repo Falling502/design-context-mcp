@@ -4,10 +4,14 @@ import { z } from "zod";
 import { createBrowserManager, type BrowserManager, type LoadedPage } from "./browser.js";
 import { loadConfig, type AppConfig } from "./config.js";
 import { downloadAsset } from "./downloads.js";
-import { errorToJson } from "./errors.js";
+import { errorToJson, McpError } from "./errors.js";
 import { extractAssets, filterAssets } from "./assets.js";
 import { readPageDom } from "./page-reader.js";
-import type { AssetKind, PageSummary } from "./types.js";
+import { extractSidebar } from "./sidebar.js";
+import { buildFlowContext } from "./flow-context.js";
+import { readFlow, upsertFlowConnection, writeFlow, type FlowDocument } from "./flow-store.js";
+import { assertTrustedPageUrl } from "./security.js";
+import type { AssetKind, PageSummary, SidebarPage, SidebarSummary } from "./types.js";
 
 export interface ServerDependencies {
   manager?: BrowserManager;
@@ -86,6 +90,43 @@ function recognizedLinks(page: LoadedPage): Array<{ name: string; url: string; t
     }
   }
   return links;
+}
+
+function projectIdFromUrl(rawUrl: string): string | undefined {
+  const url = assertTrustedPageUrl(rawUrl);
+  const query = new URLSearchParams(url.search);
+  for (const [key, value] of new URLSearchParams(url.hash.split("?")[1] || "")) query.set(key, value);
+  return query.get("pid") || query.get("project_id") || undefined;
+}
+
+function sidebarForPage(page: LoadedPage): SidebarSummary {
+  const summary = extractSidebar({ pageUrl: page.url, responses: page.apiResponses || [] });
+  const hasProjectResponse = (page.apiResponses || []).some((response) => response.status >= 200 && response.status < 300 && response.url.includes("/api/project/") && response.json && typeof response.json === "object");
+  if (!hasProjectResponse || !summary.project.id || (!summary.pages.length && summary.warnings.includes("project images response missing"))) {
+    throw new McpError("SIDEBAR_UNAVAILABLE", "蓝湖项目导航接口没有返回可解析数据。", "确认页面 URL、项目权限和登录态后重试，或先重新登录蓝湖。");
+  }
+  return summary;
+}
+
+function refreshFlow(flow: FlowDocument, sidebar: SidebarSummary, sourceUrl: string): FlowDocument {
+  const pages = new Map(sidebar.pages.map((page) => [page.id, page]));
+  return {
+    ...flow,
+    project: sidebar.project,
+    sourceUrl,
+    nodes: flow.nodes.map((node) => {
+      const page = pages.get(node.pageId);
+      return page ? { pageId: page.id, name: page.name, pageUrl: page.pageUrl, ...(page.thumbnailUrl ? { thumbnailUrl: page.thumbnailUrl } : {}), groupPath: [...page.groupPath] } : node;
+    }),
+  };
+}
+
+function pageOrThrow(sidebar: SidebarSummary, pageId: string): SidebarPage {
+  const page = sidebar.pages.find((item) => item.id === pageId);
+  if (!page) {
+    throw new McpError("PAGE_NOT_FOUND", `页面 ${pageId} 不属于当前项目。`, "先调用 lanhu_list_sidebar 选择页面 ID。", `当前项目共有 ${sidebar.pages.length} 个页面。`);
+  }
+  return page;
 }
 
 export function createMcpServer(deps: ServerDependencies = {}): McpServer {
@@ -197,6 +238,90 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const pages = recognizedLinks(page);
     return { content: [textContent({ projectUrl: page.url, pages, warnings: pages.length ? [] : ["项目页没有识别到画板链接，请直接传入目标页面 URL。"] })] };
   })));
+
+  server.registerTool("lanhu_list_sidebar", {
+    title: "读取蓝湖左侧页面树",
+    description: "读取蓝湖设计页左侧分组、页面顺序、缩略图和可直接打开的页面链接。",
+    inputSchema: {
+      url: pageUrlSchema,
+      includeThumbnails: z.boolean().default(true),
+      includeEmptyGroups: z.boolean().default(true),
+    },
+  }, async ({ url, includeThumbnails, includeEmptyGroups }) => safely(async () => withPage(manager, url, async (page) => {
+    const sidebar = extractSidebar({ pageUrl: page.url, responses: page.apiResponses || [], includeThumbnails, includeEmptyGroups });
+    const hasProjectResponse = (page.apiResponses || []).some((response) => response.status >= 200 && response.status < 300 && response.url.includes("/api/project/") && response.json && typeof response.json === "object");
+    if (!hasProjectResponse || !sidebar.project.id) {
+      throw new McpError("SIDEBAR_UNAVAILABLE", "蓝湖项目导航接口没有返回可解析数据。", "确认页面 URL、项目权限和登录态后重试，或先重新登录蓝湖。");
+    }
+    return { content: [textContent(sidebar)] };
+  })));
+
+  server.registerTool("lanhu_connect_pages", {
+    title: "连接蓝湖页面",
+    description: "把两个蓝湖页面连接为本地开发流程，并保存自然语言说明。",
+    inputSchema: {
+      projectUrl: pageUrlSchema,
+      fromPageId: z.string().min(1),
+      toPageId: z.string().min(1),
+      label: z.string().max(200).optional(),
+      description: z.string().max(5_000).optional(),
+      condition: z.string().max(1_000).optional(),
+      replace: z.boolean().default(false),
+    },
+  }, async ({ projectUrl, fromPageId, toPageId, label, description, condition, replace }) => safely(async () => withPage(manager, projectUrl, async (page) => {
+    const sidebar = sidebarForPage(page);
+    const fromPage = pageOrThrow(sidebar, fromPageId);
+    const toPage = pageOrThrow(sidebar, toPageId);
+    const base = await readFlow(config.flowDir, sidebar.project.id);
+    const flow = { ...base, project: sidebar.project, sourceUrl: sidebar.sourceUrl };
+    const updated = upsertFlowConnection(flow, fromPage, toPage, { label, description, condition, replace });
+    const path = await writeFlow(config.flowDir, updated);
+    const edge = updated.edges.find((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label?.trim() || ""));
+    return { content: [textContent({ path, edge, nodes: updated.nodes, warnings: sidebar.warnings })] };
+  })));
+
+  server.registerTool("lanhu_get_flow", {
+    title: "读取蓝湖页面流程",
+    description: "读取本地保存的页面连线，可选刷新蓝湖左侧页面元数据。",
+    inputSchema: {
+      projectUrl: pageUrlSchema,
+      includeSidebar: z.boolean().default(true),
+      pageIds: z.array(z.string().min(1)).optional(),
+    },
+  }, async ({ projectUrl, includeSidebar, pageIds }) => safely(async () => {
+    if (includeSidebar !== false) {
+      return withPage(manager, projectUrl, async (page) => {
+        const sidebar = sidebarForPage(page);
+        const flow = refreshFlow(await readFlow(config.flowDir, sidebar.project.id), sidebar, sidebar.sourceUrl);
+        const context = buildFlowContext(flow, sidebar, pageIds);
+        return { content: [textContent({ ...flow, pages: context.pages, groups: context.groups, edges: context.edges, warnings: context.warnings })] };
+      });
+    }
+    const projectId = projectIdFromUrl(projectUrl);
+    if (!projectId) throw new McpError("SIDEBAR_UNAVAILABLE", "URL 中缺少项目 ID。", "传入包含 pid 或 project_id 的蓝湖项目 URL。");
+    return { content: [textContent({ ...(await readFlow(config.flowDir, projectId)), warnings: [] })] };
+  }));
+
+  server.registerTool("lanhu_get_flow_context", {
+    title: "获取蓝湖开发流程上下文",
+    description: "返回页面流程的 Mermaid 图和供 AI 使用的页面、跳转条件及自然语言说明。",
+    inputSchema: {
+      projectUrl: pageUrlSchema,
+      includeSidebar: z.boolean().default(true),
+      pageIds: z.array(z.string().min(1)).optional(),
+    },
+  }, async ({ projectUrl, includeSidebar, pageIds }) => safely(async () => {
+    if (includeSidebar !== false) {
+      return withPage(manager, projectUrl, async (page) => {
+        const sidebar = sidebarForPage(page);
+        const flow = refreshFlow(await readFlow(config.flowDir, sidebar.project.id), sidebar, sidebar.sourceUrl);
+        return { content: [textContent(buildFlowContext(flow, sidebar, pageIds))] };
+      });
+    }
+    const projectId = projectIdFromUrl(projectUrl);
+    if (!projectId) throw new McpError("SIDEBAR_UNAVAILABLE", "URL 中缺少项目 ID。", "传入包含 pid 或 project_id 的蓝湖项目 URL。");
+    return { content: [textContent(buildFlowContext(await readFlow(config.flowDir, projectId), undefined, pageIds))] };
+  }));
 
   return server;
 }

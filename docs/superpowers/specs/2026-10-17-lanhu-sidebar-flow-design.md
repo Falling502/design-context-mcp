@@ -1,7 +1,7 @@
 # 蓝湖页面树与开发流程连线设计规范
 
-**日期：** 2026-10-17  
-**状态：** 待用户审阅
+**日期：** 2026-10-17
+**状态：** 已确认，开发中
 
 ## 目标
 
@@ -192,4 +192,3 @@ interface FlowDocument {
 2. 使用两个真实页面 ID 调用 `lanhu_connect_pages`，确认 `.lanhu/flows/<projectId>.json` 生成；
 3. 调用 `lanhu_get_flow_context`，确认返回页面信息、自然语言边说明和 Mermaid；
 4. `npm test`、`npm run build`、`git diff --check` 全部通过。
-

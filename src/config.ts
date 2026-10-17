@@ -6,6 +6,7 @@ export interface AppConfig {
   projectRoot: string;
   storageStatePath: string;
   downloadDir: string;
+  flowDir: string;
   browserExecutablePath?: string;
   headless: boolean;
   timeoutMs: number;
@@ -50,6 +51,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     projectRoot,
     storageStatePath: resolveFromRoot(projectRoot, get("LANHU_STORAGE_STATE"), ".auth/storage-state.json"),
     downloadDir: resolveFromRoot(projectRoot, get("LANHU_DOWNLOAD_DIR"), "downloads"),
+    flowDir: resolveFromRoot(projectRoot, get("LANHU_FLOW_DIR"), ".lanhu/flows"),
     browserExecutablePath: get("LANHU_BROWSER_EXECUTABLE_PATH") || undefined,
     headless: parseBoolean(get("LANHU_HEADLESS"), true),
     timeoutMs: parseNumber(get("LANHU_TIMEOUT_MS"), 30_000, 1_000, 180_000),

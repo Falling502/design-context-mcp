@@ -405,4 +405,3 @@ Using the saved auth state, call lanhu_list_sidebar on the target URL, then lanh
 - [ ] **Step 3: Review the final diff**
 
 Run git diff master...HEAD --stat and inspect all changed files for secrets, response bodies, generated binaries, or untracked runtime data. Leave the branch ready for the user’s merge decision; do not merge it automatically.
-

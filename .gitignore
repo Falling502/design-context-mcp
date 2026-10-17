@@ -3,6 +3,7 @@ node_modules/
 dist/
 .auth/
 downloads/
+.lanhu/
 .env
 test-fixtures/tmp/
 .vite/
