@@ -53,3 +53,41 @@ export interface PageSummary {
   assets: AssetSummary[];
   warnings: string[];
 }
+
+export interface ApiJsonResponse {
+  url: string;
+  status: number;
+  contentType?: string;
+  json: unknown;
+}
+
+export interface SidebarPage {
+  id: string;
+  name: string;
+  pageUrl: string;
+  thumbnailUrl?: string;
+  width?: number;
+  height?: number;
+  versionId?: string;
+  groupId: string;
+  groupPath: string[];
+  selected: boolean;
+}
+
+export interface SidebarGroup {
+  id: string;
+  name: string;
+  parentId: string | null;
+  pageIds: string[];
+  children: SidebarGroup[];
+}
+
+export interface SidebarSummary {
+  sourceUrl: string;
+  stageUrl: string;
+  project: { id: string; teamId?: string; name?: string };
+  activePageId: string | null;
+  groups: SidebarGroup[];
+  pages: SidebarPage[];
+  warnings: string[];
+}
