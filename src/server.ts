@@ -27,6 +27,131 @@ function textContent(value: unknown): { type: "text"; text: string } {
   return { type: "text", text: JSON.stringify(value, null, 2) };
 }
 
+type ImageContent = { type: "image"; data: string; mimeType: string };
+type ThumbnailPage = { id: string; name: string; pageUrl: string; thumbnailUrl?: string };
+type ThumbnailInfo = { pageId: string; name: string; source: "thumbnail-url" | "page-screenshot"; mimeType: string; contentIndex: number };
+
+interface ThumbnailContentResult {
+  content: ImageContent[];
+  thumbnails: ThumbnailInfo[];
+  warnings: string[];
+  pageImages: Map<string, ImageContent>;
+}
+
+function imageMimeType(value: string | undefined): string {
+  const candidate = value?.split(";", 1)[0]?.trim().toLowerCase();
+  return candidate?.startsWith("image/") ? candidate : "image/png";
+}
+
+function escapeXml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+
+type FlowVisualEdge = { fromPageId: string; toPageId: string; label?: string; condition?: string };
+
+function buildFlowCanvas(pages: ThumbnailPage[], edges: FlowVisualEdge[], thumbnails: ThumbnailContentResult): ImageContent | undefined {
+  if (!thumbnails.pageImages.size || !pages.length) return undefined;
+  const uniquePages = [...new Map(pages.map((page) => [page.id, page])).values()];
+  const cardWidth = 220;
+  const cardHeight = 160;
+  const columnWidth = 270;
+  const rowHeight = 205;
+  const columns = Math.min(4, Math.max(1, uniquePages.length));
+  const rows = Math.ceil(uniquePages.length / columns);
+  const width = 48 + columns * columnWidth;
+  const height = 48 + rows * rowHeight;
+  const positions = new Map(uniquePages.map((page, index) => [page.id, {
+    x: 24 + (index % columns) * columnWidth,
+    y: 24 + Math.floor(index / columns) * rowHeight,
+  }]));
+  const nodeMarkup = uniquePages.map((page) => {
+    const position = positions.get(page.id)!;
+    const image = thumbnails.pageImages.get(page.id);
+    const imageMarkup = image
+      ? `<image href="data:${image.mimeType};base64,${image.data}" x="${position.x + 8}" y="${position.y + 8}" width="204" height="112" preserveAspectRatio="xMidYMid meet"/>`
+      : `<rect x="${position.x + 8}" y="${position.y + 8}" width="204" height="112" rx="4" fill="#f2f4f7"/>`;
+    return `<g><rect x="${position.x}" y="${position.y}" width="${cardWidth}" height="${cardHeight}" rx="10" fill="#ffffff" stroke="#d0d5dd"/><title>${escapeXml(page.name)}</title>${imageMarkup}<text x="${position.x + 10}" y="${position.y + 140}" font-family="sans-serif" font-size="14" fill="#101828">${escapeXml(page.name.slice(0, 28))}</text></g>`;
+  }).join("");
+  const edgeMarkup = edges.flatMap((edge) => {
+    const from = positions.get(edge.fromPageId);
+    const to = positions.get(edge.toPageId);
+    if (!from || !to) return [];
+    const startX = from.x + cardWidth;
+    const startY = from.y + cardHeight / 2;
+    const endX = to.x;
+    const endY = to.y + cardHeight / 2;
+    const controlOffset = Math.max(32, Math.abs(endX - startX) / 2);
+    const label = [edge.label, edge.condition].filter(Boolean).join(" / ");
+    const labelMarkup = label ? `<text x="${(startX + endX) / 2}" y="${(startY + endY) / 2 - 8}" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#475467">${escapeXml(label.slice(0, 36))}</text>` : "";
+    return [`<path d="M ${startX} ${startY} C ${startX + controlOffset} ${startY}, ${endX - controlOffset} ${endY}, ${endX} ${endY}" fill="none" stroke="#667085" stroke-width="2" marker-end="url(#arrow)"/>${labelMarkup}`];
+  }).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#667085"/></marker></defs><rect width="100%" height="100%" fill="#f8f9fc"/>${edgeMarkup}${nodeMarkup}</svg>`;
+  return { type: "image", data: Buffer.from(svg).toString("base64"), mimeType: "image/svg+xml" };
+}
+
+function flowVisualContent(payload: Record<string, unknown>, pages: ThumbnailPage[], edges: FlowVisualEdge[], thumbnails: ThumbnailContentResult): { content: Array<{ type: "text"; text: string } | ImageContent> } {
+  const canvas = buildFlowCanvas(pages, edges, thumbnails);
+  const canvasContentIndex = canvas ? thumbnails.content.length + 1 : undefined;
+  return {
+    content: [
+      textContent({ ...payload, thumbnails: thumbnails.thumbnails, ...(canvas ? { canvas: { contentIndex: canvasContentIndex } } : {}) }),
+      ...thumbnails.content,
+      ...(canvas ? [canvas] : []),
+    ],
+  };
+}
+
+async function flowThumbnailContent(manager: BrowserManager, pages: ThumbnailPage[], referer: string): Promise<ThumbnailContentResult> {
+  const content: ImageContent[] = [];
+  const thumbnails: ThumbnailInfo[] = [];
+  const warnings: string[] = [];
+  const pageImages = new Map<string, ImageContent>();
+  const urlCache = new Map<string, { body: Buffer; mimeType: string }>();
+  for (const page of pages) {
+    let body: Buffer | undefined;
+    let mimeType = "image/png";
+    let source: ThumbnailInfo["source"] = "thumbnail-url";
+    if (page.thumbnailUrl && typeof manager.requestAsset === "function") {
+      try {
+        const cached = urlCache.get(page.thumbnailUrl);
+        if (cached) {
+          body = cached.body;
+          mimeType = cached.mimeType;
+        } else {
+          const response = await manager.requestAsset(page.thumbnailUrl, referer);
+          if (response.status >= 200 && response.status < 300 && response.body.length > 0) {
+            body = response.body;
+            mimeType = imageMimeType(response.contentType);
+            urlCache.set(page.thumbnailUrl, { body, mimeType });
+          }
+        }
+      } catch {
+        warnings.push(`页面 ${page.id} 缩略图请求失败，将尝试页面截图。`);
+      }
+    }
+    if (!body) {
+      source = "page-screenshot";
+      try {
+        const loaded = await manager.openPage(page.pageUrl);
+        try {
+          body = await loaded.screenshot(false);
+        } finally {
+          await loaded.close().catch(() => undefined);
+        }
+      } catch {
+        warnings.push(`页面 ${page.id} 没有可用缩略图或页面截图。`);
+      }
+    }
+    if (!body || body.length === 0) continue;
+    const contentIndex = content.length + 1;
+    const image = { type: "image" as const, data: body.toString("base64"), mimeType };
+    content.push(image);
+    pageImages.set(page.id, image);
+    thumbnails.push({ pageId: page.id, name: page.name, source, mimeType, contentIndex });
+  }
+  return { content, thumbnails, warnings, pageImages };
+}
+
 function errorContent(error: unknown): { content: [{ type: "text"; text: string }]; isError: true } {
   return { content: [textContent(errorToJson(error))], isError: true };
 }
@@ -345,7 +470,8 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const updated = upsertFlowConnection(flow, fromPage, toPage, { label, description, condition, replace });
     const path = await writeFlow(config.flowDir, updated);
     const edge = updated.edges.find((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label?.trim() || ""));
-    return { content: [textContent({ path, edge, nodes: updated.nodes, warnings: sidebar.warnings })] };
+    const thumbnails = await flowThumbnailContent(manager, [fromPage, toPage], sidebar.sourceUrl);
+    return flowVisualContent({ path, edge, nodes: updated.nodes, warnings: [...sidebar.warnings, ...thumbnails.warnings] }, [fromPage, toPage], edge ? [edge] : [], thumbnails);
   })));
 
   server.registerTool("lanhu_get_flow", {
@@ -362,12 +488,17 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const sidebar = sidebarForPage(page);
         const flow = refreshFlow(await readFlow(config.flowDir, sidebar.project.id), sidebar, sidebar.sourceUrl);
         const context = buildFlowContext(flow, sidebar, pageIds);
-        return { content: [textContent({ ...flow, pages: context.pages, groups: context.groups, edges: context.edges, warnings: context.warnings })] };
+        const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
+        const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl);
+        return flowVisualContent({ ...flow, pages: context.pages, groups: context.groups, edges: context.edges, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
     const projectId = projectIdFromUrl(projectUrl);
     if (!projectId) throw new McpError("SIDEBAR_UNAVAILABLE", "URL 中缺少项目 ID。", "传入包含 pid 或 project_id 的蓝湖项目 URL。");
-    return { content: [textContent({ ...(await readFlow(config.flowDir, projectId)), warnings: [] })] };
+    const flow = await readFlow(config.flowDir, projectId);
+    const visualPages = flow.nodes.map((node) => ({ id: node.pageId, name: node.name, pageUrl: node.pageUrl, thumbnailUrl: node.thumbnailUrl }));
+    const thumbnails = await flowThumbnailContent(manager, visualPages, projectUrl);
+    return flowVisualContent({ ...flow, warnings: thumbnails.warnings }, visualPages, flow.edges, thumbnails);
   }));
 
   server.registerTool("lanhu_get_flow_context", {
@@ -383,12 +514,18 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
       return withPage(manager, projectUrl, async (page) => {
         const sidebar = sidebarForPage(page);
         const flow = refreshFlow(await readFlow(config.flowDir, sidebar.project.id), sidebar, sidebar.sourceUrl);
-        return { content: [textContent(buildFlowContext(flow, sidebar, pageIds))] };
+        const context = buildFlowContext(flow, sidebar, pageIds);
+        const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
+        const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl);
+        return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
     const projectId = projectIdFromUrl(projectUrl);
     if (!projectId) throw new McpError("SIDEBAR_UNAVAILABLE", "URL 中缺少项目 ID。", "传入包含 pid 或 project_id 的蓝湖项目 URL。");
-    return { content: [textContent(buildFlowContext(await readFlow(config.flowDir, projectId), undefined, pageIds))] };
+    const flow = await readFlow(config.flowDir, projectId);
+    const context = buildFlowContext(flow, undefined, pageIds);
+    const thumbnails = await flowThumbnailContent(manager, context.pages, projectUrl);
+    return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, context.pages, context.edges, thumbnails);
   }));
 
   server.registerTool("design_list_pages", {
@@ -505,7 +642,8 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const updated = upsertFlowConnection(flow, fromPage, toPage, { label, description, condition, replace });
     const path = await writeFlow(config.flowDir, updated);
     const edge = updated.edges.find((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label?.trim() || ""));
-    return { content: [textContent({ provider: resolved, path, edge, nodes: updated.nodes, warnings: sidebar.warnings })] };
+    const thumbnails = await flowThumbnailContent(manager, [fromPage, toPage], sidebar.sourceUrl);
+    return flowVisualContent({ provider: resolved, path, edge, nodes: updated.nodes, warnings: [...sidebar.warnings, ...thumbnails.warnings] }, [fromPage, toPage], edge ? [edge] : [], thumbnails);
   })));
 
   server.registerTool("design_get_flow", {
@@ -519,12 +657,17 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const designSidebar = designSidebarForPage(page, projectUrl, resolved);
         const flow = await readFlow(config.flowDir, designSidebar.project.id, resolved);
         const context = buildFlowContext(flow, legacySidebar(designSidebar), pageIds);
-        return { content: [textContent({ ...flow, provider: resolved, pages: context.pages, groups: context.groups, edges: context.edges, warnings: context.warnings })] };
+        const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
+        const thumbnails = await flowThumbnailContent(manager, visualPages, designSidebar.sourceUrl);
+        return flowVisualContent({ ...flow, provider: resolved, pages: context.pages, groups: context.groups, edges: context.edges, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
     const projectId = designProjectIdFromUrl(projectUrl, resolved);
     if (!projectId) throw new McpError("PROVIDER_UNAVAILABLE", "URL 中缺少设计项目 ID。", "传入包含项目或文件 ID 的设计平台 URL。");
-    return { content: [textContent({ ...(await readFlow(config.flowDir, projectId, resolved)), warnings: [] })] };
+    const flow = await readFlow(config.flowDir, projectId, resolved);
+    const visualPages = flow.nodes.map((node) => ({ id: node.pageId, name: node.name, pageUrl: node.pageUrl, thumbnailUrl: node.thumbnailUrl }));
+    const thumbnails = await flowThumbnailContent(manager, visualPages, projectUrl);
+    return flowVisualContent({ ...flow, provider: resolved, warnings: thumbnails.warnings }, visualPages, flow.edges, thumbnails);
   }));
 
   server.registerTool("design_get_flow_context", {
@@ -536,12 +679,19 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     if (includeSidebar !== false) {
       return withPage(manager, projectUrl, async (page) => {
         const designSidebar = designSidebarForPage(page, projectUrl, resolved);
-        return { content: [textContent(buildFlowContext(await readFlow(config.flowDir, designSidebar.project.id, resolved), legacySidebar(designSidebar), pageIds))] };
+        const flow = await readFlow(config.flowDir, designSidebar.project.id, resolved);
+        const context = buildFlowContext(flow, legacySidebar(designSidebar), pageIds);
+        const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
+        const thumbnails = await flowThumbnailContent(manager, visualPages, designSidebar.sourceUrl);
+        return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
     const projectId = designProjectIdFromUrl(projectUrl, resolved);
     if (!projectId) throw new McpError("PROVIDER_UNAVAILABLE", "URL 中缺少设计项目 ID。", "传入包含项目或文件 ID 的设计平台 URL。");
-    return { content: [textContent(buildFlowContext(await readFlow(config.flowDir, projectId, resolved), undefined, pageIds))] };
+    const flow = await readFlow(config.flowDir, projectId, resolved);
+    const context = buildFlowContext(flow, undefined, pageIds);
+    const thumbnails = await flowThumbnailContent(manager, context.pages, projectUrl);
+    return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, context.pages, context.edges, thumbnails);
   }));
 
   return server;

@@ -32,6 +32,10 @@ describe.skipIf(!enabled)("Lanhu live smoke", () => {
           includeSidebar: true,
         }, {});
         expect(connectResult.isError).not.toBe(true);
+        const connection = JSON.parse(connectResult.content[0].text);
+        expect(connection.thumbnails.length).toBe(2);
+        expect(connection.canvas.contentIndex).toBe(3);
+        expect(connectResult.content.filter((item: any) => item.type === "image")).toHaveLength(3);
         const contextResult = await (server as any)._registeredTools.lanhu_get_flow_context.handler({ projectUrl: process.env.LANHU_TEST_PAGE_URL, includeSidebar: true }, {});
         expect(contextResult.isError).not.toBe(true);
         expect(JSON.parse(contextResult.content[0].text).mermaid).toContain("flowchart LR");

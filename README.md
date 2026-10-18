@@ -124,7 +124,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 }
 ```
 
-选择两个页面后，使用 `lanhu_connect_pages` 把页面跳转保存到本地流程文件。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
+选择两个页面后，使用 `lanhu_connect_pages` 把页面跳转保存到本地流程文件。返回结果会先给出 JSON 元数据，再附上连线两端各自的 MCP `image` 内容块和一张带箭头的 SVG 流程画布；客户端支持图片时，流程节点会直接显示页面缩略图，页面名称只用于标识。缩略图优先使用左侧页面的 `thumbnailUrl`，没有可用缩略图时会打开页面截取 PNG 作为回退。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
 
 ```json
 {
@@ -137,7 +137,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 }
 ```
 
-流程文件默认写入 `.lanhu/flows/<projectId>.json`；Figma 和 Mockplus 会使用带平台前缀的文件名，避免项目 ID 冲突。可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow` 返回保存的节点和边；`lanhu_get_flow_context` 额外返回 `flowchart LR` Mermaid 图和按页面整理的开发上下文，方便 AI 理解页面模块之间的逻辑。
+流程文件默认写入 `.lanhu/flows/<projectId>.json`；Figma 和 Mockplus 会使用带平台前缀的文件名，避免项目 ID 冲突。可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow`、`lanhu_get_flow_context` 以及对应的 `design_*` 流程工具也会为已连线节点返回图片内容块；JSON 中的 `thumbnails` 数组用 `pageId`、`source` 和 `contentIndex` 把每张图对应回流程节点。Mermaid 图继续提供文本兼容表示，图片内容块是节点视觉展示的来源。
 
 ### Figma 和 Mockplus
 

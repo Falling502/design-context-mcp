@@ -61,6 +61,58 @@ describe("MCP server", () => {
     }
   });
 
+  it("returns thumbnail image blocks for both ends of a connection", async () => {
+    const flowDir = await mkdtemp(join(tmpdir(), "lanhu-mcp-server-thumbnails-"));
+    try {
+      const thumbnail = Buffer.from([137, 80, 78, 71, 1, 2, 3]);
+      const server = createMcpServer({
+        config: { projectRoot: flowDir, storageStatePath: "missing", downloadDir: flowDir, flowDir, headless: true, timeoutMs: 1000, maxDownloadBytes: 1000, viewport: { width: 1440, height: 900 } },
+        manager: {
+          openPage: async () => fakePage,
+          requestAsset: async () => ({ status: 200, contentType: "image/png", body: thumbnail }),
+        } as any,
+      });
+      const result = await (server as any)._registeredTools.lanhu_connect_pages.handler({ projectUrl: fakePage.url, fromPageId: "page-a", toPageId: "page-b", label: "提交" }, {});
+      const payload = JSON.parse(result.content[0].text);
+      const images = result.content.filter((item: any) => item.type === "image");
+      expect(payload.thumbnails).toEqual(expect.arrayContaining([
+        expect.objectContaining({ pageId: "page-a", name: "首页" }),
+        expect.objectContaining({ pageId: "page-b", name: "审核" }),
+      ]));
+      expect(payload.canvas).toMatchObject({ contentIndex: 3 });
+      expect(images).toHaveLength(3);
+      expect(images.slice(0, 2).every((item: any) => item.data === thumbnail.toString("base64"))).toBe(true);
+      expect(images[2].mimeType).toBe("image/svg+xml");
+      expect(Buffer.from(images[2].data, "base64").toString("utf8")).toContain("<svg");
+    } finally {
+      await rm(flowDir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to page screenshots when a provider has no thumbnail URL", async () => {
+    const flowDir = await mkdtemp(join(tmpdir(), "lanhu-mcp-server-page-captures-"));
+    try {
+      const mockplusPage = {
+        ...fakePage,
+        url: "https://app.mockplus.cn/app/app-123/design",
+        apiResponses: [{ url: "https://app.mockplus.cn/api/app/app-123/pages", status: 200, json: { pages: [{ id: "screen-a", name: "首页" }, { id: "screen-b", name: "详情" }] } }],
+      };
+      const server = createMcpServer({
+        config: { projectRoot: flowDir, storageStatePath: "missing", downloadDir: flowDir, flowDir, headless: true, timeoutMs: 1000, maxDownloadBytes: 1000, viewport: { width: 1440, height: 900 } },
+        manager: { openPage: async () => mockplusPage } as any,
+      });
+      const result = await (server as any)._registeredTools.design_connect_pages.handler({ projectUrl: mockplusPage.url, provider: "mockplus", fromPageId: "screen-a", toPageId: "screen-b" }, {});
+      const payload = JSON.parse(result.content[0].text);
+      expect(payload.thumbnails).toEqual(expect.arrayContaining([
+        expect.objectContaining({ pageId: "screen-a", source: "page-screenshot" }),
+        expect.objectContaining({ pageId: "screen-b", source: "page-screenshot" }),
+      ]));
+      expect(result.content.filter((item: any) => item.type === "image")).toHaveLength(3);
+    } finally {
+      await rm(flowDir, { recursive: true, force: true });
+    }
+  });
+
   it("routes the unified page-list tool to Figma and Mockplus adapters", async () => {
     const server = createMcpServer({ manager: { openPage: async () => fakePage } as any });
     const figma = await (server as any)._registeredTools.design_list_pages.handler({ url: "https://www.figma.com/design/file-123/Coffee?node-id=12-34", provider: "figma" }, {});
