@@ -77,6 +77,16 @@ function pngDimensions(data: Buffer): { width: number; height: number } | null {
   return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
 }
 
+function figmaThumbnailUrl(page: LoadedPage): string | undefined {
+  for (const response of page.apiResponses || []) {
+    const root = response.json && typeof response.json === "object" ? response.json as Record<string, unknown> : undefined;
+    const meta = root?.meta && typeof root.meta === "object" ? root.meta as Record<string, unknown> : undefined;
+    const value = meta?.thumbnail_url || meta?.thumbnailUrl;
+    if (typeof value === "string" && value.startsWith("https://")) return value;
+  }
+  return undefined;
+}
+
 function recognizedLinks(page: LoadedPage): Array<{ name: string; url: string; thumbnail?: string }> {
   const seen = new Set<string>();
   const links: Array<{ name: string; url: string; thumbnail?: string }> = [];
@@ -422,9 +432,23 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     },
   }, async ({ url, provider, fullPage, width, height }) => safely(async () => withPage(manager, url, async (page) => {
     const resolved = resolveProvider(url, provider);
-    const screenshot = await page.screenshot(fullPage);
+    let screenshot: Buffer | undefined;
+    let screenshotMimeType = "image/png";
+    const thumbnailUrl = resolved === "figma" ? figmaThumbnailUrl(page) : undefined;
+    if (thumbnailUrl) {
+      try {
+        const thumbnail = await manager.requestAsset(thumbnailUrl, page.url);
+        if (thumbnail.status >= 200 && thumbnail.status < 300 && thumbnail.body.length > 0) {
+          screenshot = thumbnail.body;
+          screenshotMimeType = thumbnail.contentType?.split(";", 1)[0] || screenshotMimeType;
+        }
+      } catch {
+        // Keep the editor screenshot when the file thumbnail is unavailable.
+      }
+    }
+    if (!screenshot) screenshot = await page.screenshot(fullPage);
     const dimensions = pngDimensions(screenshot);
-    return { content: [textContent({ provider: resolved, url: page.url, title: page.title, screenshot: dimensions }), { type: "image" as const, data: screenshot.toString("base64"), mimeType: "image/png" }] };
+    return { content: [textContent({ provider: resolved, url: page.url, title: page.title, screenshot: dimensions }), { type: "image" as const, data: screenshot.toString("base64"), mimeType: screenshotMimeType }] };
   }, { viewport: { width: width ?? config.viewport.width, height: height ?? config.viewport.height } })));
 
   server.registerTool("design_list_assets", {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { extractMockplusSidebar } from "../src/providers/mockplus.js";
 
-function page(apiResponses: any[] = []): any {
-  return { url: "https://app.mockplus.cn/app/app-123/design", apiResponses };
+function page(apiResponses: any[] = [], html = ""): any {
+  return { url: "https://app.mockplus.cn/app/app-123/design", apiResponses, html };
 }
 
 describe("Mockplus provider", () => {
@@ -20,5 +20,16 @@ describe("Mockplus provider", () => {
     const result = extractMockplusSidebar({ page: page() });
     expect(result.pages[0].id).toBe("app-123");
     expect(result.warnings.join(" ")).toContain("结构化");
+  });
+
+  it("reads the visible page tree from the Mockplus editor DOM", () => {
+    const html = [
+      '<div id="interaction_target_node_home" class="mp-__tree-node-wrap"><div class="node-name node-name-home">首页</div></div>',
+      '<div id="interaction_target_node_detail" class="mp-__tree-node-wrap"><div class="node-name node-name-detail">详情</div></div>',
+    ].join("");
+    const result = extractMockplusSidebar({ page: page([], html) });
+    expect(result.pages.map((item) => item.id)).toEqual(["home", "detail"]);
+    expect(result.pages[0].pageUrl).toContain("page_id=home");
+    expect(result.warnings).toEqual([]);
   });
 });

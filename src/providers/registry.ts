@@ -40,6 +40,28 @@ export function assertProviderUrl(provider: DesignProviderId, rawUrl: string): U
   return url;
 }
 
+/**
+ * Normalizes provider URLs before browser navigation. Some copied Figma links
+ * contain a filename segment encoded twice (for example `%25E5...`), which
+ * Figma rejects with HTTP 403 even though the equivalent once-encoded URL is
+ * valid in the browser.
+ */
+export function normalizeProviderUrl(provider: DesignProviderId, rawUrl: string): URL {
+  const url = assertProviderUrl(provider, rawUrl);
+  if (provider === "figma" && url.pathname.includes("%25")) {
+    try {
+      url.pathname = decodeURIComponent(url.pathname);
+    } catch {
+      // Keep the validated URL when a malformed escape is present.
+    }
+  }
+  return url;
+}
+
+export function navigationWaitUntil(provider: DesignProviderId): "commit" | "domcontentloaded" {
+  return provider === "figma" ? "commit" : "domcontentloaded";
+}
+
 export function isProviderNavigationApi(rawUrl: string): boolean {
   try {
     const url = new URL(rawUrl);
@@ -49,7 +71,7 @@ export function isProviderNavigationApi(rawUrl: string): boolean {
       return ["/api/project/project_sectors", "/api/project/images", "/api/project/multi_info"].includes(path);
     }
     if (hostname === "figma.com" || hostname.endsWith(".figma.com")) {
-      return /^\/api\/(?:file|figma|design|project)\//.test(path) || /^\/file\//.test(path);
+      return /^\/api\/(?:file|files|figma|design|project)\//.test(path) || /^\/api\/figment-proxy\/page$/.test(path) || /^\/file\//.test(path);
     }
     if (hostname === "mockplus.cn" || hostname.endsWith(".mockplus.cn") || hostname === "mockplus.com" || hostname.endsWith(".mockplus.com")) {
       return /^\/api\/(?:app|project|design|page|file)\//.test(path) || /^\/app\/[^/]+\/(?:design|data)/.test(path);

@@ -77,4 +77,23 @@ describe("MCP server", () => {
     const result = await tool.handler({ url: fakePage.url }, {});
     expect(result.content.some((item: any) => item.type === "image" && item.mimeType === "image/png")).toBe(true);
   });
+
+  it("uses the Figma file thumbnail when the editor canvas is still blank", async () => {
+    const thumbnail = Buffer.from([137, 80, 78, 71, 1, 2, 3]);
+    const figmaPage = {
+      ...fakePage,
+      url: "https://www.figma.com/design/file-123/Coffee?node-id=12-34",
+      apiResponses: [{ url: "https://www.figma.com/api/files/file-123", status: 200, json: { meta: { thumbnail_url: "https://s3-alpha.figma.com/thumbnails/file.png" } } }],
+      screenshot: async () => Buffer.from([137, 80, 78, 71]),
+    };
+    const server = createMcpServer({
+      manager: {
+        openPage: async () => figmaPage,
+        requestAsset: async () => ({ status: 200, contentType: "image/png", body: thumbnail }),
+      } as any,
+    });
+    const result = await (server as any)._registeredTools.design_capture_page.handler({ url: figmaPage.url, provider: "figma", fullPage: false }, {});
+    const image = result.content.find((item: any) => item.type === "image");
+    expect(image.data).toBe(thumbnail.toString("base64"));
+  });
 });

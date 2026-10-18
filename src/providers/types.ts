@@ -6,6 +6,7 @@ export interface DesignProject {
   provider: DesignProviderId;
   id: string;
   name?: string;
+  thumbnailUrl?: string;
   teamId?: string;
   sourceUrl: string;
 }

@@ -5,7 +5,7 @@ import type { AppConfig } from "./config.js";
 import { McpError } from "./errors.js";
 import { assertTrustedAssetUrl, assertTrustedDesignPageUrl } from "./security.js";
 import type { ApiJsonResponse, AssetResponseRecord, PageLink } from "./types.js";
-import { assertProviderUrl, detectProvider, isProviderNavigationApi } from "./providers/registry.js";
+import { assertProviderUrl, detectProvider, isProviderNavigationApi, navigationWaitUntil, normalizeProviderUrl } from "./providers/registry.js";
 
 export interface AssetRequestResult {
   status: number;
@@ -56,6 +56,14 @@ function responseRecord(response: ResponseLike): AssetResponseRecord {
     contentType: headers["content-type"],
     bytes,
   };
+}
+
+function figmaFileKey(rawUrl: string): string | undefined {
+  try {
+    return new URL(rawUrl).pathname.match(/\/design\/([^/]+)/)?.[1];
+  } catch {
+    return undefined;
+  }
 }
 
 async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close">> {
@@ -115,7 +123,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
   const openPage = async (rawUrl: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage> => {
     const provider = detectProvider(rawUrl);
     if (!provider) throw new McpError("INVALID_URL", "页面 URL 不属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 的 HTTPS 页面链接。");
-    const url = assertProviderUrl(provider, rawUrl).toString();
+    const url = normalizeProviderUrl(provider, rawUrl).toString();
     await ensure(url);
     const page = await contexts.get(storageStateFor(url))!.newPage();
     if (options?.viewport) await page.setViewportSize(options.viewport);
@@ -135,12 +143,26 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
       }
     });
     try {
-      const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
+      const response = await page.goto(url, { waitUntil: navigationWaitUntil(provider), timeout: config.timeoutMs });
       if (response && response.status() >= 400) {
         throw new McpError("PAGE_LOAD_FAILED", `设计平台页面返回 HTTP ${response.status()}。`, "确认当前账号有权限访问该页面，必要时为该平台保存独立登录态。");
       }
       await page.waitForLoadState("networkidle", { timeout: Math.min(2_000, config.timeoutMs) }).catch(() => undefined);
       const apiResponses = (await Promise.all(navigationResponsePromises)).filter((item): item is ApiJsonResponse => item !== undefined);
+      if (provider === "figma") {
+        const fileKey = figmaFileKey(url);
+        if (fileKey) {
+          try {
+            const metadataUrl = new URL(`/api/files/${encodeURIComponent(fileKey)}`, url).toString();
+            const metadataResponse = await contexts.get(storageStateFor(url))!.request.get(metadataUrl, { timeout: config.timeoutMs });
+            if (metadataResponse.status() >= 200 && metadataResponse.status() < 300) {
+              apiResponses.push({ url: metadataUrl, status: metadataResponse.status(), contentType: metadataResponse.headers()["content-type"], json: await metadataResponse.json() });
+            }
+          } catch {
+            // Figma's metadata endpoint is optional; the page and asset probes can still continue.
+          }
+        }
+      }
       const data = await readPageData(page, config, responseRecords, apiResponses);
       return {
         ...data,

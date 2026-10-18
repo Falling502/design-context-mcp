@@ -38,6 +38,12 @@ function findDocument(value: unknown): RecordValue | undefined {
   return undefined;
 }
 
+function findFileMeta(value: unknown): RecordValue | undefined {
+  const root = record(value);
+  const meta = root && record(root.meta);
+  return meta;
+}
+
 function pageFromNode(node: RecordValue, sourceUrl: string, fileKey: string, selectedId?: string): DesignPage | undefined {
   const id = text(node.id);
   if (!id) return undefined;
@@ -65,7 +71,12 @@ export function extractFigmaSidebar(input: { page: LoadedPage; includeThumbnails
   const routeInfo = route(sourceUrl);
   const pages: DesignPage[] = [];
   let documentFound = false;
+  let fileName: string | undefined;
+  let fileThumbnailUrl: string | undefined;
   for (const response of input.page.apiResponses || []) {
+    const meta = findFileMeta(response.json);
+    fileName ||= text(meta?.name);
+    fileThumbnailUrl ||= text(meta?.thumbnail_url) || text(meta?.thumbnailUrl);
     const document = findDocument(response.json);
     if (!document) continue;
     documentFound = true;
@@ -80,13 +91,13 @@ export function extractFigmaSidebar(input: { page: LoadedPage; includeThumbnails
     const fallbackId = routeInfo.nodeId || routeInfo.fileKey;
     const fallbackUrl = new URL(sourceUrl);
     if (routeInfo.nodeId) fallbackUrl.searchParams.set("node-id", routeInfo.nodeId);
-    pages.push({ provider: "figma", projectId: routeInfo.fileKey, id: fallbackId, name: routeInfo.name || routeInfo.fileKey, pageUrl: fallbackUrl.toString(), groupPath: [], selected: Boolean(routeInfo.nodeId), });
+    pages.push({ provider: "figma", projectId: routeInfo.fileKey, id: fallbackId, name: fileName || routeInfo.name || routeInfo.fileKey, pageUrl: fallbackUrl.toString(), ...(fileThumbnailUrl ? { thumbnailUrl: fileThumbnailUrl } : {}), groupPath: [], selected: Boolean(routeInfo.nodeId), });
   }
   const warnings = documentFound ? [] : ["Figma 结构化文件接口未返回，当前返回 URL 节点并保留截图能力。"];
   return {
     provider: "figma",
     sourceUrl,
-    project: { provider: "figma", id: routeInfo.fileKey, ...(routeInfo.name ? { name: routeInfo.name } : {}), sourceUrl },
+    project: { provider: "figma", id: routeInfo.fileKey, ...(fileName || routeInfo.name ? { name: fileName || routeInfo.name } : {}), ...(fileThumbnailUrl ? { thumbnailUrl: fileThumbnailUrl } : {}), sourceUrl },
     activePageId: routeInfo.nodeId || null,
     groups: [],
     pages: input.includeThumbnails === false ? pages.map(({ thumbnailUrl: _thumbnailUrl, ...page }) => page) : pages,
