@@ -182,6 +182,7 @@ function readSummary(page: LoadedPage, includeAssets: boolean, includeNetworkRes
   const assets = includeAssets
     ? extractAssets({
         html: page.html,
+        assetMimeTypes: page.assetMimeTypes,
         performanceUrls: includeNetworkResources ? page.performanceUrls : [],
         responses: includeNetworkResources ? page.responses : [],
       })
@@ -576,7 +577,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
   }, async ({ url, provider, kinds, includeNetworkResources }) => safely(async () => withPage(manager, url, async (page) => {
     const resolved = resolveProvider(url, provider);
     const apiAssetUrls = includeNetworkResources ? (page.apiResponses || []).flatMap((response) => extractJsonAssetUrls(response.json)) : [];
-    const assets = extractAssets({ html: page.html, performanceUrls: includeNetworkResources ? [...page.performanceUrls, ...apiAssetUrls] : [], responses: includeNetworkResources ? page.responses : [] });
+    const assets = extractAssets({ html: page.html, assetMimeTypes: includeNetworkResources ? page.assetMimeTypes : undefined, performanceUrls: includeNetworkResources ? [...page.performanceUrls, ...apiAssetUrls] : [], responses: includeNetworkResources ? page.responses : [] });
     return { content: [textContent({ provider: resolved, url: page.url, assets: filterAssets(assets, kinds as AssetKind[] | undefined) })] };
   })));
 

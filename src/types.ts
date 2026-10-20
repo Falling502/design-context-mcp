@@ -25,6 +25,7 @@ export interface AssetExtractionInput {
   html: string;
   performanceUrls: string[];
   responses: AssetResponseRecord[];
+  assetMimeTypes?: Record<string, string>;
 }
 
 export interface PageLink {

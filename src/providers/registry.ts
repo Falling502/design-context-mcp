@@ -74,7 +74,8 @@ export function isProviderNavigationApi(rawUrl: string): boolean {
       return /^\/api\/(?:file|files|figma|design|project)\//.test(path) || /^\/api\/figment-proxy\/page$/.test(path) || /^\/file\//.test(path);
     }
     if (hostname === "mockplus.cn" || hostname.endsWith(".mockplus.cn") || hostname === "mockplus.com" || hostname.endsWith(".mockplus.com")) {
-      return /^\/api\/(?:app|project|design|page|file)\//.test(path) || /^\/app\/[^/]+\/(?:design|data)/.test(path);
+      return /^\/api\/v1\/app\/(?:info\/[^/]+|module\/[^/]+\/design)$/.test(path)
+        || /^\/api\/(?:app|project|design|page|file)\//.test(path) || /^\/app\/[^/]+\/(?:design|data)/.test(path);
     }
     return false;
   } catch {

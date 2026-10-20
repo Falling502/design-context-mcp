@@ -6,6 +6,8 @@ export interface AppConfig {
   projectRoot: string;
   storageStatePath: string;
   figmaStorageStatePath?: string;
+  figmaAccessToken?: string;
+  figmaAccessTokenFile?: string;
   mockplusStorageStatePath?: string;
   downloadDir: string;
   flowDir: string;
@@ -53,6 +55,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     projectRoot,
     storageStatePath: resolveFromRoot(projectRoot, get("LANHU_STORAGE_STATE"), ".auth/storage-state.json"),
     figmaStorageStatePath: resolveFromRoot(projectRoot, get("FIGMA_STORAGE_STATE"), get("LANHU_STORAGE_STATE") || ".auth/storage-state.json"),
+    figmaAccessToken: get("FIGMA_ACCESS_TOKEN") || undefined,
+    figmaAccessTokenFile: resolveFromRoot(projectRoot, get("FIGMA_ACCESS_TOKEN_FILE"), ".auth/figma-api-token"),
     mockplusStorageStatePath: resolveFromRoot(projectRoot, get("MOCKPLUS_STORAGE_STATE"), get("LANHU_STORAGE_STATE") || ".auth/storage-state.json"),
     downloadDir: resolveFromRoot(projectRoot, get("LANHU_DOWNLOAD_DIR"), "downloads"),
     flowDir: resolveFromRoot(projectRoot, get("LANHU_FLOW_DIR"), ".lanhu/flows"),

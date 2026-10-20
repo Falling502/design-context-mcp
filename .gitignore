@@ -2,6 +2,7 @@
 node_modules/
 dist/
 .auth/
+.tmp-browser-profile*/
 downloads/
 .lanhu/
 .env

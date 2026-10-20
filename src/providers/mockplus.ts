@@ -4,6 +4,7 @@ import type { DesignPage, DesignSidebar } from "./types.js";
 interface RecordValue { [key: string]: unknown }
 function record(value: unknown): RecordValue | undefined { return value && typeof value === "object" ? value as RecordValue : undefined; }
 function text(value: unknown): string | undefined { return typeof value === "string" && value.trim() ? value.trim() : undefined; }
+function number(value: unknown): number | undefined { return typeof value === "number" && Number.isFinite(value) ? value : undefined; }
 
 function route(rawUrl: string): { appId: string; name?: string } {
   const url = new URL(rawUrl);
@@ -17,6 +18,7 @@ function arrayCandidate(value: unknown): unknown[] | undefined {
   for (const key of ["pages", "screens", "artboards", "boards", "items"]) if (Array.isArray(root[key])) return root[key] as unknown[];
   if (record(root.data)) return arrayCandidate(root.data);
   if (record(root.result)) return arrayCandidate(root.result);
+  if (record(root.payload)) return arrayCandidate(root.payload);
   return undefined;
 }
 
@@ -47,17 +49,30 @@ export function extractMockplusSidebar(input: { page: LoadedPage; includeThumbna
   const sourceUrl = input.page.url;
   const routeInfo = route(sourceUrl);
   const pages: DesignPage[] = [];
+  let projectName = routeInfo.name;
   for (const response of input.page.apiResponses || []) {
+    if (response.status < 200 || response.status >= 300) continue;
+    const path = new URL(response.url).pathname;
+    const root = record(response.json);
+    const payload = record(root?.payload);
+    if (path === `/api/v1/app/info/${routeInfo.appId}`) projectName = text(payload?.name) || projectName;
+  }
+  for (const response of input.page.apiResponses || []) {
+    if (response.status < 200 || response.status >= 300) continue;
+    if (new URL(response.url).pathname.startsWith("/api/v1/") && new URL(response.url).pathname !== `/api/v1/app/module/${routeInfo.appId}/design`) continue;
     const items = arrayCandidate(response.json);
     if (!items) continue;
     for (const item of items) {
       const value = record(item);
-      const id = text(value?.id) || text(value?.pageId) || text(value?.screenId);
+      const id = text(value?._id) || text(value?.id) || text(value?.pageId) || text(value?.screenId);
       if (!id) continue;
       const name = text(value?.name) || text(value?.title) || id;
-      const pageUrl = text(value?.url) || `${sourceUrl}${sourceUrl.includes("?") ? "&" : "?"}page_id=${encodeURIComponent(id)}`;
-      const thumbnailUrl = text(value?.thumbnailUrl) || text(value?.thumbnail) || text(value?.imageUrl) || text(value?.cover);
-      pages.push({ provider: "mockplus", projectId: routeInfo.appId, id, name, pageUrl, ...(input.includeThumbnails === false || !thumbnailUrl ? {} : { thumbnailUrl }), groupPath: [], selected: false });
+      const pageRoute = new URL(sourceUrl);
+      pageRoute.searchParams.set("page_id", id);
+      const pageUrl = text(value?.url) || pageRoute.toString();
+      const thumbnailUrl = text(value?.thumbURL) || text(value?.imageURL) || text(value?.thumbnailUrl) || text(value?.thumbnail) || text(value?.imageUrl) || text(value?.cover);
+      const size = record(value?.size);
+      pages.push({ provider: "mockplus", projectId: routeInfo.appId, id, name, pageUrl, ...(input.includeThumbnails === false || !thumbnailUrl ? {} : { thumbnailUrl }), ...(number(size?.width) === undefined ? {} : { width: number(size?.width) }), ...(number(size?.height) === undefined ? {} : { height: number(size?.height) }), groupPath: [], selected: new URL(sourceUrl).searchParams.get("page_id") === id });
     }
     if (pages.length) break;
   }
@@ -68,8 +83,8 @@ export function extractMockplusSidebar(input: { page: LoadedPage; includeThumbna
   return {
     provider: "mockplus",
     sourceUrl,
-    project: { provider: "mockplus", id: routeInfo.appId, ...(routeInfo.name ? { name: routeInfo.name } : {}), sourceUrl },
-    activePageId: null,
+    project: { provider: "mockplus", id: routeInfo.appId, ...(projectName ? { name: projectName } : {}), sourceUrl },
+    activePageId: new URL(sourceUrl).searchParams.get("page_id"),
     groups: [],
     pages,
     warnings,

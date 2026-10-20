@@ -1,7 +1,7 @@
 # 多设计平台适配器设计规范
 
 **日期：** 2026-10-17
-**状态：** 已实现，待合并
+**状态：** Lanhu、Mockplus 原图和流程已实测；Figma 官方 API 已接入，完整联测等待配额恢复；未合并
 
 ## 目标
 
@@ -75,3 +75,16 @@
 5. 统一工具和旧 Lanhu 工具都能通过构建；
 6. `npm test`、`npm run build`、`git diff --check` 通过；
 7. 不自动合并，等待用户确认后一次性合并到 `master`。
+
+## 2026-10-20 验收与认证修订
+
+用户已授权通过验收后合并到本地 master，并明确禁止以截图、文件封面、其他节点图片或自行生成的图片替代缺失原图。这些要求取代以上截图/DOM 降级验收标准；显式截图工具只在用户明确调用时可用，不参与流程缩略图生成。
+
+- 每个流程节点必须有对应页面自身的图片地址，HTTP 下载成功、非空、MIME 和图片文件头一致，原始字节通过 SHA-256 对应到 MCP 图片和本地下载文件。
+- 图片缺失或下载失败返回明确错误；已有本地流程文件保持原样。
+- 用户已接受 Figma 官方 API 令牌认证。支持本机 FIGMA_ACCESS_TOKEN_FILE（默认 .auth/figma-api-token）与 FIGMA_ACCESS_TOKEN；令牌只发送给 api.figma.com，禁止认证请求跟随重定向，CDN 请求不带令牌。
+- Figma 文件导航保留 CANVAS/SECTION/GROUP 层级，选择 FRAME/COMPONENT/INSTANCE/COMPONENT_SET。文件读取深度为 3，优先复用响应中真实存在的指定节点，缺失时才通过 nodes API 验证，避免额外消耗配额。PNG 导出严格按 node ID 对应；空导出不补图。成功响应缓存 5 分钟，429 在当前服务进程中遵守 Retry-After 冷却时间。
+- Figma API 模式明确区分结构化 API 数据与浏览器可见内容；不提供浏览器截图替代能力。
+- 摹客真实接口为 /api/v1/app/info/:id 和 /api/v1/app/module/:id/design，读取 payload.pages 的 _id、thumbURL/imageURL、size，不使用 recycle 列表或项目封面。本次实际支持 Mockplus（摹客），不宣称支持墨刀。
+- 已逐页下载验证蓝湖 91/91、摹客 100/100 张真实页面图片；两平台缩略图流程和上下文通过，验收截图调用次数为 0。
+- Figma 已验证官方文件与指定节点读取，并下载 3 张官方节点 PNG。完整实时联测被 Starter/low HTTP 429 限制，Retry-After 约 41 小时，仍为未通过，不放宽验收、不合并。

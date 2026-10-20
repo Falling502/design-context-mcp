@@ -76,7 +76,7 @@ export function extractAssets(input: AssetExtractionInput): AssetSummary[] {
     }
     if (!/^https:\/\//i.test(url)) return;
     const response = responseMap.get(url);
-    const mimeType = response?.contentType || mimeFromUrl(url);
+    const mimeType = response?.contentType || input.assetMimeTypes?.[url] || mimeFromUrl(url);
     const kind = forcedKind || kindFrom(mimeType, url, source);
     const key = url.split("#")[0];
     if (byUrl.has(key)) return;

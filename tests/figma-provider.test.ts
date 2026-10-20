@@ -9,15 +9,35 @@ function page(apiResponses: any[] = []): any {
 }
 
 describe("Figma provider", () => {
-  it("maps document canvases and keeps the selected node", () => {
+  it("maps canvases to groups and their actual frames to selectable pages", () => {
     const result = extractFigmaSidebar({ page: page([{ url: "https://www.figma.com/api/file/file-123", status: 200, json: { document: { children: [
-      { id: "0:0", name: "首页", type: "CANVAS" },
-      { id: "12:34", name: "咖啡卷", type: "CANVAS", absoluteBoundingBox: { width: 390, height: 844 } },
+      { id: "0:0", name: "首页", type: "CANVAS", children: [
+        { id: "12:34", name: "咖啡卷", type: "FRAME", absoluteBoundingBox: { width: 390, height: 844 } },
+      ] },
     ] } } }]) });
     expect(result.project.id).toBe("file-123");
-    expect(result.pages).toHaveLength(2);
-    expect(result.pages[1]).toMatchObject({ id: "12:34", name: "咖啡卷", selected: true, width: 390, height: 844 });
-    expect(result.pages[1].pageUrl).toContain("node-id=12-34");
+    expect(result.pages).toHaveLength(1);
+    expect(result.groups[0]).toMatchObject({ id: "0:0", pageIds: ["12:34"] });
+    expect(result.pages[0]).toMatchObject({ id: "12:34", name: "咖啡卷", selected: true, width: 390, height: 844, groupPath: ["首页"] });
+    expect(result.pages[0].pageUrl).toContain("node-id=12-34");
+  });
+
+  it("associates official exports by exact node ID and includes a verified nested URL node", () => {
+    const result = extractFigmaSidebar({ page: page([
+      { json: { name: "File", document: { children: [
+        { id: "0:1", name: "Page 1", type: "CANVAS", children: [
+          { id: "1:2", name: "Home", type: "FRAME", children: [{ id: "3:4", name: "Nested", type: "INSTANCE" }] },
+          { id: "9:9", name: "Empty", type: "SECTION" },
+        ] },
+      ] } } },
+      { json: { nodes: { "12:34": { document: { id: "12:34", type: "INSTANCE", name: "Selected" } } } } },
+      { json: { images: { "12:34": "https://s3-alpha.figma.com/selected.png", "1:2": null, "other": "https://s3-alpha.figma.com/other.png" } } },
+    ]), includeEmptyGroups: false });
+    expect(result.pages.map((item) => item.id)).toEqual(["1:2", "12:34"]);
+    expect(result.pages[0].thumbnailUrl).toBeUndefined();
+    expect(result.pages[1]).toMatchObject({ selected: true, thumbnailUrl: "https://s3-alpha.figma.com/selected.png" });
+    expect(result.groups[0].children).toEqual([]);
+    expect(result.warnings.join(" ")).toContain("自身导出图片");
   });
 
   it("does not substitute a file cover for missing node thumbnails or invent sidebar pages", () => {

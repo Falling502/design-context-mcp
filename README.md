@@ -19,6 +19,10 @@ Copy-Item .env.example .env
 
 Figma 和 Mockplus 默认复用同一个登录态；需要分别登录时，可以把登录态保存到 `.auth/figma-storage-state.json` 和 `.auth/mockplus-storage-state.json`，并设置对应环境变量。
 
+Figma 还支持官方 REST API：将个人访问令牌保存在本机 `.auth/figma-api-token`（纯文本，仅包含令牌），或用 `FIGMA_ACCESS_TOKEN_FILE` 指定文件。令牌需要 `file_content:read` 权限，并有权读取目标文件。也支持 `FIGMA_ACCESS_TOKEN` 环境变量。请通过本机编辑器或凭据配置保存令牌，不要粘贴进聊天、命令历史或版本库。
+
+配置令牌后，Figma 页面树和节点图片走官方 API，不再依赖编辑器网页能否打开，也不需要浏览器登录态。API 令牌仅发送给 `https://api.figma.com/v1/`，资源 CDN 下载不携带令牌，认证请求禁止跨域重定向。未配置令牌时继续使用浏览器模式；已配置但令牌无效时明确报错。
+
 ## 登录蓝湖
 
 运行：
@@ -62,6 +66,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
         "LANHU_PROJECT_ROOT": "D:/MCP/lanhu-mcp",
         "LANHU_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/storage-state.json",
         "FIGMA_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/figma-storage-state.json",
+        "FIGMA_ACCESS_TOKEN_FILE": "D:/MCP/lanhu-mcp/.auth/figma-api-token",
         "MOCKPLUS_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/mockplus-storage-state.json",
         "LANHU_DOWNLOAD_DIR": "D:/MCP/lanhu-mcp/downloads",
         "LANHU_FLOW_DIR": "D:/MCP/lanhu-mcp/.lanhu/flows"
@@ -155,7 +160,11 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 
 对应工具包括 `design_list_pages`、`design_read_page`、`design_capture_page`、`design_list_assets`、`design_download_asset`、`design_connect_pages`、`design_get_flow` 和 `design_get_flow_context`。Figma 和 Mockplus 页面结构接口受登录态及平台版本影响；无法获得真实页面树时，工具会返回空页面列表和明确 warning，不会把 URL 节点或应用入口冒充左侧页面。只有拿到所选节点自身的真实缩略图并成功下载，才允许建立缩略图流程。
 
-当前实测限制（2026-10-20）：用户提供的蓝湖项目已通过真实页面原图读取、连线和下载校验；Mockplus 链接可读取 100 个左侧页面，但当前响应未取得页面缩略图；Figma 链接返回 HTTP 403。这两个平台的缩略图流程尚未通过实测，不能视为适配完成。显式截图工具可单独调用，但不能用来绕过上述限制。
+Figma 官方 API 模式将 CANVAS/SECTION/GROUP 保留为分组，分组中的 FRAME/COMPONENT/INSTANCE/COMPONENT_SET 作为可选择节点。文件导航读取到第 3 层；链接指定的更深层节点通过 `/nodes` 单独验证并加入选择列表，不凭 URL 虚构节点。每个节点的图片来自 `/v1/images/<file-key>` 的同 ID 导出项（PNG，scale=1），空导出不使用其他图片补齐。成功的结构和导出响应缓存 5 分钟，首次批量导出可能较慢，单次导出等待至少 90 秒；遇到限流会返回明确错误及重试提示。`design_read_page` 在此模式返回真实 API 节点数据，不宣称读取了网页可见内容；`design_capture_page` 明确报不支持，不将节点导出图片冒称浏览器截图。
+
+摹客（Mockplus）的页面图片来自其设计模块接口的 `thumbURL` 或该页面自身的 `imageURL`。`imageURL` 是平台原始页面图片，不是浏览器截图。本适配器支持的是 `app.mockplus.cn`，不代表已支持墨刀。
+
+当前实测结果（2026-10-20）：蓝湖 91/91、摹客 100/100 个左侧页面均有自身图片，已逐个成功下载并校验文件 SHA-256，两个平台的缩略图连线和上下文读取通过，截图调用为 0 次。Figma 令牌验证成功，文件结构及指定 `338:4885` 节点已由官方 API 确认，3 个节点的官方 PNG 已成功导出下载；完整适配联测仍受 Starter/low 配额 HTTP 429 限制，服务端要求约 41 小时后重试。Figma 全量页面图片和完整流程尚未通过实时验收，不能视为适配完成，也未因此合并主分支。显式截图工具不能绕过这些限制。
 
 ## 环境变量
 
@@ -164,6 +173,8 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 | `LANHU_PROJECT_ROOT` | 当前目录 | `.env`、`.auth` 和下载目录的相对路径基准 |
 | `LANHU_STORAGE_STATE` | `.auth/storage-state.json` | Playwright 登录态文件 |
 | `FIGMA_STORAGE_STATE` | 使用 `LANHU_STORAGE_STATE` | Figma 浏览器登录态文件 |
+| `FIGMA_ACCESS_TOKEN_FILE` | `.auth/figma-api-token` | Figma 官方 API 令牌文件；存在时启用 API 模式 |
+| `FIGMA_ACCESS_TOKEN` | 无 | 可选环境变量；优先于令牌文件，只在本机配置 |
 | `MOCKPLUS_STORAGE_STATE` | 使用 `LANHU_STORAGE_STATE` | Mockplus 浏览器登录态文件 |
 | `LANHU_DOWNLOAD_DIR` | `downloads` | 资源下载目录 |
 | `LANHU_FLOW_DIR` | `.lanhu/flows` | 页面流程 JSON 目录 |
@@ -174,7 +185,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 | `LANHU_DEFAULT_VIEWPORT_WIDTH` | `1440` | 默认视口宽度 |
 | `LANHU_DEFAULT_VIEWPORT_HEIGHT` | `900` | 默认视口高度 |
 
-工具只接受 HTTPS 蓝湖主域/子域页面；下载资源只接受蓝湖 CDN 和蓝湖对象存储 allowlist。输入外部 URL、内网地址或越界文件名会返回结构化错误。
+工具只接受 HTTPS 蓝湖、Figma、Mockplus 主域/子域页面；下载资源只接受对应平台 CDN 和对象存储 allowlist。输入外部 URL、内网地址或越界文件名会返回结构化错误。
 
 ## 测试
 

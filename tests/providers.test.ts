@@ -16,6 +16,10 @@ describe("design provider routing", () => {
     expect(isProviderNavigationApi("https://www.figma.com/api/file/file-key")).toBe(true);
     expect(isProviderNavigationApi("https://www.figma.com/api/figment-proxy/page")).toBe(true);
     expect(isProviderNavigationApi("https://app.mockplus.cn/api/project/app-key")).toBe(true);
+    expect(isProviderNavigationApi("https://app.mockplus.cn/api/v1/app/info/app-key")).toBe(true);
+    expect(isProviderNavigationApi("https://app.mockplus.cn/api/v1/app/module/app-key/design")).toBe(true);
+    expect(isProviderNavigationApi("https://app.mockplus.cn/api/v1/user/info")).toBe(false);
+    expect(isProviderNavigationApi("https://app.mockplus.cn/api/v1/app/auth/app-key")).toBe(false);
     expect(isProviderNavigationApi("https://www.figma.com/api/account/profile")).toBe(false);
     expect(isProviderNavigationApi("https://example.com/api/file/file-key")).toBe(false);
   });

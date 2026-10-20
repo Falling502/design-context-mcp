@@ -18,6 +18,8 @@ describe("loadConfig", () => {
     expect(config.headless).toBe(false);
     expect(config.browserExecutablePath).toBe("C:/Program Files/Google/Chrome/Application/chrome.exe");
     expect(config.figmaStorageStatePath).toContain(".auth");
+    expect(config.figmaAccessTokenFile).toContain("figma-api-token");
+    expect(config.figmaAccessToken).toBeUndefined();
     expect(config.mockplusStorageStatePath).toContain(".auth");
     expect(config.timeoutMs).toBe(4500);
     expect(config.maxDownloadBytes).toBe(1234);

@@ -7,6 +7,7 @@
         "LANHU_PROJECT_ROOT": "D:/MCP/lanhu-mcp",
         "LANHU_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/storage-state.json",
         "FIGMA_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/figma-storage-state.json",
+        "FIGMA_ACCESS_TOKEN_FILE": "D:/MCP/lanhu-mcp/.auth/figma-api-token",
         "MOCKPLUS_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/mockplus-storage-state.json",
         "LANHU_DOWNLOAD_DIR": "D:/MCP/lanhu-mcp/downloads",
         "LANHU_FLOW_DIR": "D:/MCP/lanhu-mcp/.lanhu/flows",

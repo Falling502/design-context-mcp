@@ -58,7 +58,7 @@ describe.skipIf(!enabled)("Lanhu live smoke", () => {
       await manager.close();
       await rm(flowDir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 120_000);
 });
 
 describe.skipIf(!providerEnabled)("Design provider live smoke", () => {
@@ -79,6 +79,16 @@ describe.skipIf(!providerEnabled)("Design provider live smoke", () => {
       const sidebar = JSON.parse(result.content[0].text);
       expect(sidebar.provider).toBe(provider);
       expect(sidebar.pages.length).toBeGreaterThanOrEqual(2);
+      if (provider === "figma") {
+        const selected = sidebar.pages.find((page: any) => page.id === "338:4885");
+        expect(selected, "Exact URL node must be returned").toBeTruthy();
+        expect(selected.selected).toBe(true);
+        expect(selected.thumbnailUrl).toBeTruthy();
+        const original = await manager.requestAsset(selected.thumbnailUrl, url);
+        expect(original.status).toBe(200);
+        expect(original.contentType).toContain("image/png");
+        expect(original.body.length).toBeGreaterThan(0);
+      }
       for (const page of sidebar.pages.slice(0, 2)) {
         expect(page.thumbnailUrl, `${provider} page ${page.id} has no original thumbnail`).toBeTruthy();
         const downloaded = await (server as any)._registeredTools.design_download_asset.handler({ pageUrl: url, provider, assetUrl: page.thumbnailUrl }, {});
@@ -94,5 +104,5 @@ describe.skipIf(!providerEnabled)("Design provider live smoke", () => {
       await manager.close();
       await rm(flowDir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 180_000);
 });
