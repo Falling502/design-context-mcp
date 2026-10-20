@@ -124,7 +124,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 }
 ```
 
-选择两个页面后，使用 `lanhu_connect_pages` 把页面跳转保存到本地流程文件。返回结果会先给出 JSON 元数据，再附上连线两端各自的 MCP `image` 内容块和一张带箭头的 SVG 流程画布；客户端支持图片时，流程节点会直接显示页面缩略图，页面名称只用于标识。缩略图优先使用左侧页面的 `thumbnailUrl`，没有可用缩略图时会打开页面截取 PNG 作为回退。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
+选择两个页面后，使用 `lanhu_connect_pages` 把页面跳转保存到本地流程文件。返回结果会先给出 JSON 元数据，再附上连线两端各自的 MCP `image` 内容块和一张带箭头的 SVG 流程画布；客户端支持图片时，流程节点会直接显示页面缩略图，页面名称只用于标识。流程连线要求左侧页面树为每个节点提供 `thumbnailUrl`，并要求缩略图以 `image/*` 内容成功下载；缺图、空响应、非图片响应或下载失败会直接返回错误，不会用页面截图或其他图片替代，也不会保存不完整的流程文件。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
 
 ```json
 {
@@ -137,7 +137,9 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 }
 ```
 
-流程文件默认写入 `.lanhu/flows/<projectId>.json`；Figma 和 Mockplus 会使用带平台前缀的文件名，避免项目 ID 冲突。可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow`、`lanhu_get_flow_context` 以及对应的 `design_*` 流程工具也会为已连线节点返回图片内容块；JSON 中的 `thumbnails` 数组用 `pageId`、`source` 和 `contentIndex` 把每张图对应回流程节点。Mermaid 图继续提供文本兼容表示，图片内容块是节点视觉展示的来源。
+流程文件默认写入 `.lanhu/flows/<projectId>.json`；Figma 和 Mockplus 会使用带平台前缀的文件名，避免项目 ID 冲突。可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow`、`lanhu_get_flow_context` 以及对应的 `design_*` 流程工具也会为已连线节点返回图片内容块；JSON 中的 `thumbnails` 数组用 `pageId`、`sourceUrl`、`sha256`、`bytes` 和 `contentIndex` 把原始下载内容对应回流程节点，图片字节不作替换。Mermaid 图继续提供文本兼容表示，图片内容块是节点视觉展示的来源。
+
+截图工具仅在用户明确请求截图时使用。流程缩略图不会调用截图工具；Figma 文件封面也不能替代指定节点的缩略图。缺图会返回 `THUMBNAIL_UNAVAILABLE`，资源下载失败会返回 `DOWNLOAD_FAILED` 等明确错误，现有流程文件不会因此被改写。
 
 ### Figma 和 Mockplus
 
@@ -151,7 +153,9 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 }
 ```
 
-对应工具包括 `design_list_pages`、`design_read_page`、`design_capture_page`、`design_list_assets`、`design_download_asset`、`design_connect_pages`、`design_get_flow` 和 `design_get_flow_context`。Figma 和 Mockplus 页面结构接口受登录态及平台版本影响；无法获得结构化页面树时，工具会返回页面入口、截图能力和明确 warning，不会猜测页面节点。
+对应工具包括 `design_list_pages`、`design_read_page`、`design_capture_page`、`design_list_assets`、`design_download_asset`、`design_connect_pages`、`design_get_flow` 和 `design_get_flow_context`。Figma 和 Mockplus 页面结构接口受登录态及平台版本影响；无法获得真实页面树时，工具会返回空页面列表和明确 warning，不会把 URL 节点或应用入口冒充左侧页面。只有拿到所选节点自身的真实缩略图并成功下载，才允许建立缩略图流程。
+
+当前实测限制（2026-10-20）：用户提供的蓝湖项目已通过真实页面原图读取、连线和下载校验；Mockplus 链接可读取 100 个左侧页面，但当前响应未取得页面缩略图；Figma 链接返回 HTTP 403。这两个平台的缩略图流程尚未通过实测，不能视为适配完成。显式截图工具可单独调用，但不能用来绕过上述限制。
 
 ## 环境变量
 

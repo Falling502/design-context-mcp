@@ -1,9 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { createHash } from "node:crypto";
 import { createBrowserManager, type BrowserManager, type LoadedPage } from "./browser.js";
 import { loadConfig, type AppConfig } from "./config.js";
 import { downloadAsset } from "./downloads.js";
+import { imageMatchesMime } from "./image-content.js";
 import { errorToJson, McpError } from "./errors.js";
 import { extractAssets, extractJsonAssetUrls, filterAssets } from "./assets.js";
 import { readPageDom } from "./page-reader.js";
@@ -29,18 +31,13 @@ function textContent(value: unknown): { type: "text"; text: string } {
 
 type ImageContent = { type: "image"; data: string; mimeType: string };
 type ThumbnailPage = { id: string; name: string; pageUrl: string; thumbnailUrl?: string };
-type ThumbnailInfo = { pageId: string; name: string; source: "thumbnail-url" | "page-screenshot"; mimeType: string; contentIndex: number };
+type ThumbnailInfo = { pageId: string; name: string; source: "thumbnail-url"; sourceUrl: string; bytes: number; sha256: string; mimeType: string; contentIndex: number };
 
 interface ThumbnailContentResult {
   content: ImageContent[];
   thumbnails: ThumbnailInfo[];
   warnings: string[];
   pageImages: Map<string, ImageContent>;
-}
-
-function imageMimeType(value: string | undefined): string {
-  const candidate = value?.split(";", 1)[0]?.trim().toLowerCase();
-  return candidate?.startsWith("image/") ? candidate : "image/png";
 }
 
 function escapeXml(value: string): string {
@@ -50,7 +47,7 @@ function escapeXml(value: string): string {
 type FlowVisualEdge = { fromPageId: string; toPageId: string; label?: string; condition?: string };
 
 function buildFlowCanvas(pages: ThumbnailPage[], edges: FlowVisualEdge[], thumbnails: ThumbnailContentResult): ImageContent | undefined {
-  if (!thumbnails.pageImages.size || !pages.length) return undefined;
+  if (!pages.length) return undefined;
   const uniquePages = [...new Map(pages.map((page) => [page.id, page])).values()];
   const cardWidth = 220;
   const cardHeight = 160;
@@ -67,9 +64,8 @@ function buildFlowCanvas(pages: ThumbnailPage[], edges: FlowVisualEdge[], thumbn
   const nodeMarkup = uniquePages.map((page) => {
     const position = positions.get(page.id)!;
     const image = thumbnails.pageImages.get(page.id);
-    const imageMarkup = image
-      ? `<image href="data:${image.mimeType};base64,${image.data}" x="${position.x + 8}" y="${position.y + 8}" width="204" height="112" preserveAspectRatio="xMidYMid meet"/>`
-      : `<rect x="${position.x + 8}" y="${position.y + 8}" width="204" height="112" rx="4" fill="#f2f4f7"/>`;
+    if (!image) throw new McpError("THUMBNAIL_UNAVAILABLE", `页面 ${page.id} 缺少已下载的缩略图。`, "下载对应页面的真实缩略图后重试。");
+    const imageMarkup = `<image href="data:${image.mimeType};base64,${image.data}" x="${position.x + 8}" y="${position.y + 8}" width="204" height="112" preserveAspectRatio="xMidYMid meet"/>`;
     return `<g><rect x="${position.x}" y="${position.y}" width="${cardWidth}" height="${cardHeight}" rx="10" fill="#ffffff" stroke="#d0d5dd"/><title>${escapeXml(page.name)}</title>${imageMarkup}<text x="${position.x + 10}" y="${position.y + 140}" font-family="sans-serif" font-size="14" fill="#101828">${escapeXml(page.name.slice(0, 28))}</text></g>`;
   }).join("");
   const edgeMarkup = edges.flatMap((edge) => {
@@ -101,53 +97,57 @@ function flowVisualContent(payload: Record<string, unknown>, pages: ThumbnailPag
   };
 }
 
-async function flowThumbnailContent(manager: BrowserManager, pages: ThumbnailPage[], referer: string): Promise<ThumbnailContentResult> {
+async function flowThumbnailContent(manager: BrowserManager, pages: ThumbnailPage[], referer: string, maxBytes: number): Promise<ThumbnailContentResult> {
   const content: ImageContent[] = [];
   const thumbnails: ThumbnailInfo[] = [];
   const warnings: string[] = [];
   const pageImages = new Map<string, ImageContent>();
   const urlCache = new Map<string, { body: Buffer; mimeType: string }>();
   for (const page of pages) {
+    if (!page.thumbnailUrl) {
+      throw new McpError("THUMBNAIL_UNAVAILABLE", `页面 ${page.id} 没有平台提供的缩略图 URL。`, "确认左侧页面树返回了 thumbnailUrl 后重试；不会用页面截图或其他图片替代。", page.name);
+    }
+    if (typeof manager.requestAsset !== "function") {
+      throw new McpError("THUMBNAIL_UNAVAILABLE", `页面 ${page.id} 无法下载缩略图。`, "当前浏览器管理器不支持资源下载；不会用页面截图或其他图片替代。", page.name);
+    }
     let body: Buffer | undefined;
     let mimeType = "image/png";
-    let source: ThumbnailInfo["source"] = "thumbnail-url";
-    if (page.thumbnailUrl && typeof manager.requestAsset === "function") {
-      try {
-        const cached = urlCache.get(page.thumbnailUrl);
-        if (cached) {
-          body = cached.body;
-          mimeType = cached.mimeType;
-        } else {
-          const response = await manager.requestAsset(page.thumbnailUrl, referer);
-          if (response.status >= 200 && response.status < 300 && response.body.length > 0) {
-            body = response.body;
-            mimeType = imageMimeType(response.contentType);
-            urlCache.set(page.thumbnailUrl, { body, mimeType });
-          }
+    try {
+      const cached = urlCache.get(page.thumbnailUrl);
+      if (cached) {
+        body = cached.body;
+        mimeType = cached.mimeType;
+      } else {
+        const response = await manager.requestAsset(page.thumbnailUrl, referer);
+        if (response.body.length > maxBytes) {
+          throw new McpError("DOWNLOAD_TOO_LARGE", `页面 ${page.id} 缩略图超过单文件大小限制。`, "选择较小的原始缩略图或提高 LANHU_MAX_DOWNLOAD_BYTES。");
         }
-      } catch {
-        warnings.push(`页面 ${page.id} 缩略图请求失败，将尝试页面截图。`);
-      }
-    }
-    if (!body) {
-      source = "page-screenshot";
-      try {
-        const loaded = await manager.openPage(page.pageUrl);
-        try {
-          body = await loaded.screenshot(false);
-        } finally {
-          await loaded.close().catch(() => undefined);
+        if (response.status < 200 || response.status >= 300 || response.body.length === 0) {
+          throw new McpError("THUMBNAIL_UNAVAILABLE", `页面 ${page.id} 缩略图下载失败。`, "确认缩略图 URL、登录态和网络后重试；不会用页面截图或其他图片替代。", `HTTP ${response.status}`);
         }
-      } catch {
-        warnings.push(`页面 ${page.id} 没有可用缩略图或页面截图。`);
+        const responseMimeType = response.contentType?.split(";", 1)[0]?.trim().toLowerCase();
+        if (!responseMimeType?.startsWith("image/")) {
+          throw new McpError("THUMBNAIL_UNAVAILABLE", `页面 ${page.id} 下载内容不是图片。`, "确认缩略图接口返回 image/* 内容后重试；不会用页面截图或其他图片替代。", responseMimeType || "content-type missing");
+        }
+        if (!imageMatchesMime(response.body, responseMimeType)) {
+          throw new McpError("THUMBNAIL_UNAVAILABLE", `页面 ${page.id} 的下载内容与图片格式不符或格式不受支持。`, "检查平台返回的原始图片；不会生成或替换图片。", responseMimeType);
+        }
+        body = response.body;
+        mimeType = responseMimeType;
+        urlCache.set(page.thumbnailUrl, { body, mimeType });
       }
+    } catch (error) {
+      if (error instanceof McpError) throw error;
+      throw new McpError("THUMBNAIL_UNAVAILABLE", `页面 ${page.id} 缩略图下载失败。`, "确认缩略图 URL、登录态和网络后重试；不会用页面截图或其他图片替代。", error instanceof Error ? error.message : undefined);
     }
-    if (!body || body.length === 0) continue;
+    if (!body || body.length === 0) {
+      throw new McpError("THUMBNAIL_UNAVAILABLE", `页面 ${page.id} 缩略图为空。`, "确认缩略图接口返回非空图片后重试；不会用页面截图或其他图片替代。", page.name);
+    }
     const contentIndex = content.length + 1;
     const image = { type: "image" as const, data: body.toString("base64"), mimeType };
     content.push(image);
     pageImages.set(page.id, image);
-    thumbnails.push({ pageId: page.id, name: page.name, source, mimeType, contentIndex });
+    thumbnails.push({ pageId: page.id, name: page.name, source: "thumbnail-url", sourceUrl: page.thumbnailUrl, bytes: body.length, sha256: createHash("sha256").update(body).digest("hex"), mimeType, contentIndex });
   }
   return { content, thumbnails, warnings, pageImages };
 }
@@ -202,16 +202,6 @@ function pngDimensions(data: Buffer): { width: number; height: number } | null {
   return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
 }
 
-function figmaThumbnailUrl(page: LoadedPage): string | undefined {
-  for (const response of page.apiResponses || []) {
-    const root = response.json && typeof response.json === "object" ? response.json as Record<string, unknown> : undefined;
-    const meta = root?.meta && typeof root.meta === "object" ? root.meta as Record<string, unknown> : undefined;
-    const value = meta?.thumbnail_url || meta?.thumbnailUrl;
-    if (typeof value === "string" && value.startsWith("https://")) return value;
-  }
-  return undefined;
-}
-
 function recognizedLinks(page: LoadedPage): Array<{ name: string; url: string; thumbnail?: string }> {
   const seen = new Set<string>();
   const links: Array<{ name: string; url: string; thumbnail?: string }> = [];
@@ -253,7 +243,7 @@ function refreshFlow(flow: FlowDocument, sidebar: SidebarSummary, sourceUrl: str
     sourceUrl,
     nodes: flow.nodes.map((node) => {
       const page = pages.get(node.pageId);
-      return page ? { ...node, provider: node.provider || "lanhu", projectId: node.projectId || sidebar.project.id, pageId: page.id, name: page.name, pageUrl: page.pageUrl, ...(page.thumbnailUrl ? { thumbnailUrl: page.thumbnailUrl } : {}), groupPath: [...page.groupPath] } : node;
+      return page ? { ...node, provider: node.provider || "lanhu", projectId: node.projectId || sidebar.project.id, pageId: page.id, name: page.name, pageUrl: page.pageUrl, thumbnailUrl: page.thumbnailUrl, groupPath: [...page.groupPath] } : node;
     }),
   };
 }
@@ -451,7 +441,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
 
   server.registerTool("lanhu_connect_pages", {
     title: "连接蓝湖页面",
-    description: "把两个蓝湖页面连接为本地开发流程，并保存自然语言说明。",
+    description: "使用两个蓝湖页面各自的真实缩略图建立本地流程并保存说明；缺图或下载失败直接报错，禁止截图或其他图片替代。",
     inputSchema: {
       projectUrl: pageUrlSchema,
       fromPageId: z.string().min(1),
@@ -468,9 +458,9 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const base = await readFlow(config.flowDir, sidebar.project.id);
     const flow = { ...base, project: sidebar.project, sourceUrl: sidebar.sourceUrl };
     const updated = upsertFlowConnection(flow, fromPage, toPage, { label, description, condition, replace });
-    const path = await writeFlow(config.flowDir, updated);
     const edge = updated.edges.find((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label?.trim() || ""));
-    const thumbnails = await flowThumbnailContent(manager, [fromPage, toPage], sidebar.sourceUrl);
+    const thumbnails = await flowThumbnailContent(manager, [fromPage, toPage], sidebar.sourceUrl, config.maxDownloadBytes);
+    const path = await writeFlow(config.flowDir, updated);
     return flowVisualContent({ path, edge, nodes: updated.nodes, warnings: [...sidebar.warnings, ...thumbnails.warnings] }, [fromPage, toPage], edge ? [edge] : [], thumbnails);
   })));
 
@@ -489,7 +479,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const flow = refreshFlow(await readFlow(config.flowDir, sidebar.project.id), sidebar, sidebar.sourceUrl);
         const context = buildFlowContext(flow, sidebar, pageIds);
         const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
-        const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl);
+        const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl, config.maxDownloadBytes);
         return flowVisualContent({ ...flow, pages: context.pages, groups: context.groups, edges: context.edges, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
@@ -497,7 +487,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     if (!projectId) throw new McpError("SIDEBAR_UNAVAILABLE", "URL 中缺少项目 ID。", "传入包含 pid 或 project_id 的蓝湖项目 URL。");
     const flow = await readFlow(config.flowDir, projectId);
     const visualPages = flow.nodes.map((node) => ({ id: node.pageId, name: node.name, pageUrl: node.pageUrl, thumbnailUrl: node.thumbnailUrl }));
-    const thumbnails = await flowThumbnailContent(manager, visualPages, projectUrl);
+    const thumbnails = await flowThumbnailContent(manager, visualPages, projectUrl, config.maxDownloadBytes);
     return flowVisualContent({ ...flow, warnings: thumbnails.warnings }, visualPages, flow.edges, thumbnails);
   }));
 
@@ -516,7 +506,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const flow = refreshFlow(await readFlow(config.flowDir, sidebar.project.id), sidebar, sidebar.sourceUrl);
         const context = buildFlowContext(flow, sidebar, pageIds);
         const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
-        const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl);
+        const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl, config.maxDownloadBytes);
         return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
@@ -524,7 +514,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     if (!projectId) throw new McpError("SIDEBAR_UNAVAILABLE", "URL 中缺少项目 ID。", "传入包含 pid 或 project_id 的蓝湖项目 URL。");
     const flow = await readFlow(config.flowDir, projectId);
     const context = buildFlowContext(flow, undefined, pageIds);
-    const thumbnails = await flowThumbnailContent(manager, context.pages, projectUrl);
+    const thumbnails = await flowThumbnailContent(manager, context.pages, projectUrl, config.maxDownloadBytes);
     return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, context.pages, context.edges, thumbnails);
   }));
 
@@ -569,23 +559,9 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     },
   }, async ({ url, provider, fullPage, width, height }) => safely(async () => withPage(manager, url, async (page) => {
     const resolved = resolveProvider(url, provider);
-    let screenshot: Buffer | undefined;
-    let screenshotMimeType = "image/png";
-    const thumbnailUrl = resolved === "figma" ? figmaThumbnailUrl(page) : undefined;
-    if (thumbnailUrl) {
-      try {
-        const thumbnail = await manager.requestAsset(thumbnailUrl, page.url);
-        if (thumbnail.status >= 200 && thumbnail.status < 300 && thumbnail.body.length > 0) {
-          screenshot = thumbnail.body;
-          screenshotMimeType = thumbnail.contentType?.split(";", 1)[0] || screenshotMimeType;
-        }
-      } catch {
-        // Keep the editor screenshot when the file thumbnail is unavailable.
-      }
-    }
-    if (!screenshot) screenshot = await page.screenshot(fullPage);
+    const screenshot = await page.screenshot(fullPage);
     const dimensions = pngDimensions(screenshot);
-    return { content: [textContent({ provider: resolved, url: page.url, title: page.title, screenshot: dimensions }), { type: "image" as const, data: screenshot.toString("base64"), mimeType: screenshotMimeType }] };
+    return { content: [textContent({ provider: resolved, url: page.url, title: page.title, screenshot: dimensions }), { type: "image" as const, data: screenshot.toString("base64"), mimeType: "image/png" }] };
   }, { viewport: { width: width ?? config.viewport.width, height: height ?? config.viewport.height } })));
 
   server.registerTool("design_list_assets", {
@@ -621,7 +597,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
 
   server.registerTool("design_connect_pages", {
     title: "连接设计平台页面",
-    description: "在统一本地流程中连接 Lanhu、Figma 或 Mockplus 页面，并保存自然语言说明。",
+    description: "使用 Lanhu、Figma 或 Mockplus 页面各自的真实缩略图建立本地流程；缺图或下载失败直接报错，禁止截图、文件封面或其他图片替代。",
     inputSchema: {
       projectUrl: pageUrlSchema,
       provider: providerSchema,
@@ -640,9 +616,9 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const base = await readFlow(config.flowDir, sidebar.project.id, resolved);
     const flow = { ...base, project: { id: sidebar.project.id, provider: resolved, name: sidebar.project.name, teamId: sidebar.project.teamId }, sourceUrl: sidebar.sourceUrl };
     const updated = upsertFlowConnection(flow, fromPage, toPage, { label, description, condition, replace });
-    const path = await writeFlow(config.flowDir, updated);
     const edge = updated.edges.find((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label?.trim() || ""));
-    const thumbnails = await flowThumbnailContent(manager, [fromPage, toPage], sidebar.sourceUrl);
+    const thumbnails = await flowThumbnailContent(manager, [fromPage, toPage], sidebar.sourceUrl, config.maxDownloadBytes);
+    const path = await writeFlow(config.flowDir, updated);
     return flowVisualContent({ provider: resolved, path, edge, nodes: updated.nodes, warnings: [...sidebar.warnings, ...thumbnails.warnings] }, [fromPage, toPage], edge ? [edge] : [], thumbnails);
   })));
 
@@ -658,7 +634,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const flow = await readFlow(config.flowDir, designSidebar.project.id, resolved);
         const context = buildFlowContext(flow, legacySidebar(designSidebar), pageIds);
         const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
-        const thumbnails = await flowThumbnailContent(manager, visualPages, designSidebar.sourceUrl);
+        const thumbnails = await flowThumbnailContent(manager, visualPages, designSidebar.sourceUrl, config.maxDownloadBytes);
         return flowVisualContent({ ...flow, provider: resolved, pages: context.pages, groups: context.groups, edges: context.edges, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
@@ -666,7 +642,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     if (!projectId) throw new McpError("PROVIDER_UNAVAILABLE", "URL 中缺少设计项目 ID。", "传入包含项目或文件 ID 的设计平台 URL。");
     const flow = await readFlow(config.flowDir, projectId, resolved);
     const visualPages = flow.nodes.map((node) => ({ id: node.pageId, name: node.name, pageUrl: node.pageUrl, thumbnailUrl: node.thumbnailUrl }));
-    const thumbnails = await flowThumbnailContent(manager, visualPages, projectUrl);
+    const thumbnails = await flowThumbnailContent(manager, visualPages, projectUrl, config.maxDownloadBytes);
     return flowVisualContent({ ...flow, provider: resolved, warnings: thumbnails.warnings }, visualPages, flow.edges, thumbnails);
   }));
 
@@ -682,7 +658,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const flow = await readFlow(config.flowDir, designSidebar.project.id, resolved);
         const context = buildFlowContext(flow, legacySidebar(designSidebar), pageIds);
         const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
-        const thumbnails = await flowThumbnailContent(manager, visualPages, designSidebar.sourceUrl);
+        const thumbnails = await flowThumbnailContent(manager, visualPages, designSidebar.sourceUrl, config.maxDownloadBytes);
         return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
@@ -690,7 +666,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     if (!projectId) throw new McpError("PROVIDER_UNAVAILABLE", "URL 中缺少设计项目 ID。", "传入包含项目或文件 ID 的设计平台 URL。");
     const flow = await readFlow(config.flowDir, projectId, resolved);
     const context = buildFlowContext(flow, undefined, pageIds);
-    const thumbnails = await flowThumbnailContent(manager, context.pages, projectUrl);
+    const thumbnails = await flowThumbnailContent(manager, context.pages, projectUrl, config.maxDownloadBytes);
     return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, context.pages, context.edges, thumbnails);
   }));
 

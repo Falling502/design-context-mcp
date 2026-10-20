@@ -108,7 +108,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
       const executablePath = config.browserExecutablePath || chromium.executablePath();
       const launchOptions: Parameters<typeof chromium.launch>[0] = { headless: config.headless };
       if (executablePath && existsSync(executablePath)) launchOptions.executablePath = executablePath;
-      browser = await chromium.launch(launchOptions);
+      browser ||= await chromium.launch(launchOptions);
       contexts.set(storageStatePath, await browser.newContext({
         storageState: storageStatePath,
         viewport: config.viewport,
@@ -116,6 +116,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     } catch (error) {
       await browser?.close().catch(() => undefined);
       browser = undefined;
+      contexts.clear();
       throw new McpError("BROWSER_UNAVAILABLE", "无法启动 Chromium 浏览器。", "运行 npx playwright install chromium 后重试。", error instanceof Error ? error.message : undefined);
     }
   };

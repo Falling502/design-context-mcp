@@ -20,11 +20,10 @@ describe("Figma provider", () => {
     expect(result.pages[1].pageUrl).toContain("node-id=12-34");
   });
 
-  it("returns a usable fallback and warning when Figma structure is unavailable", () => {
+  it("does not substitute a file cover for missing node thumbnails or invent sidebar pages", () => {
     const result = extractFigmaSidebar({ page: page([{ url: "https://www.figma.com/api/files/file-123", status: 200, json: { meta: { name: "咖啡卷", thumbnail_url: "https://s3-alpha.figma.com/thumbnails/file.png" } } }]) });
-    expect(result.pages[0].id).toBe("12-34");
-    expect(result.pages[0].name).toBe("咖啡卷");
-    expect(result.pages[0].thumbnailUrl).toBe("https://s3-alpha.figma.com/thumbnails/file.png");
+    expect(result.pages).toEqual([]);
+    expect(result.project.thumbnailUrl).toBe("https://s3-alpha.figma.com/thumbnails/file.png");
     expect(result.project.name).toBe("咖啡卷");
     expect(result.warnings.join(" ")).toContain("结构化");
   });

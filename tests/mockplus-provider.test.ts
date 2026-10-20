@@ -16,10 +16,10 @@ describe("Mockplus provider", () => {
     expect(result.pages[0].thumbnailUrl).toContain("cdn.mockplus.cn");
   });
 
-  it("returns an app fallback and warning when structure is unavailable", () => {
+  it("does not substitute the app entry for missing sidebar pages", () => {
     const result = extractMockplusSidebar({ page: page() });
-    expect(result.pages[0].id).toBe("app-123");
-    expect(result.warnings.join(" ")).toContain("结构化");
+    expect(result.pages).toEqual([]);
+    expect(result.warnings.join(" ")).toContain("页面树未返回");
   });
 
   it("reads the visible page tree from the Mockplus editor DOM", () => {
@@ -30,6 +30,6 @@ describe("Mockplus provider", () => {
     const result = extractMockplusSidebar({ page: page([], html) });
     expect(result.pages.map((item) => item.id)).toEqual(["home", "detail"]);
     expect(result.pages[0].pageUrl).toContain("page_id=home");
-    expect(result.warnings).toEqual([]);
+    expect(result.warnings.join(" ")).toContain("未返回 2 个页面的真实缩略图");
   });
 });

@@ -1,8 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpServer } from "../src/server.js";
+import { readFlow } from "../src/flow-store.js";
+
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq1sAAAAASUVORK5CYII=", "base64");
 
 const fakePage = {
   title: "Demo",
@@ -45,7 +49,7 @@ describe("MCP server", () => {
     try {
       const server = createMcpServer({
         config: { projectRoot: flowDir, storageStatePath: "missing", downloadDir: flowDir, flowDir, headless: true, timeoutMs: 1000, maxDownloadBytes: 1000, viewport: { width: 1440, height: 900 } },
-        manager: { openPage: async () => fakePage } as any,
+        manager: { openPage: async () => fakePage, requestAsset: async () => ({ status: 200, contentType: "image/png", body: png }) } as any,
       });
       const sidebarResult = await (server as any)._registeredTools.lanhu_list_sidebar.handler({ url: "https://lanhuapp.com/web/#/item/project/stage?pid=project-1" }, {});
       const sidebar = JSON.parse(sidebarResult.content[0].text);
@@ -64,32 +68,38 @@ describe("MCP server", () => {
   it("returns thumbnail image blocks for both ends of a connection", async () => {
     const flowDir = await mkdtemp(join(tmpdir(), "lanhu-mcp-server-thumbnails-"));
     try {
-      const thumbnail = Buffer.from([137, 80, 78, 71, 1, 2, 3]);
+      const thumbnail = png;
+      const otherThumbnail = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="10"/></svg>');
+      const screenshot = vi.fn();
+      const requestAsset = vi.fn(async (url: string) => ({ status: 200, contentType: url.endsWith("a.png") ? "image/png" : "image/svg+xml", body: url.endsWith("a.png") ? thumbnail : otherThumbnail }));
       const server = createMcpServer({
         config: { projectRoot: flowDir, storageStatePath: "missing", downloadDir: flowDir, flowDir, headless: true, timeoutMs: 1000, maxDownloadBytes: 1000, viewport: { width: 1440, height: 900 } },
         manager: {
-          openPage: async () => fakePage,
-          requestAsset: async () => ({ status: 200, contentType: "image/png", body: thumbnail }),
+          openPage: async () => ({ ...fakePage, screenshot }),
+          requestAsset,
         } as any,
       });
       const result = await (server as any)._registeredTools.lanhu_connect_pages.handler({ projectUrl: fakePage.url, fromPageId: "page-a", toPageId: "page-b", label: "提交" }, {});
       const payload = JSON.parse(result.content[0].text);
       const images = result.content.filter((item: any) => item.type === "image");
       expect(payload.thumbnails).toEqual(expect.arrayContaining([
-        expect.objectContaining({ pageId: "page-a", name: "首页" }),
-        expect.objectContaining({ pageId: "page-b", name: "审核" }),
+        expect.objectContaining({ pageId: "page-a", name: "首页", source: "thumbnail-url", sourceUrl: "https://alipic.lanhuapp.com/a.png", sha256: createHash("sha256").update(thumbnail).digest("hex") }),
+        expect.objectContaining({ pageId: "page-b", name: "审核", source: "thumbnail-url", sourceUrl: "https://alipic.lanhuapp.com/b.png", sha256: createHash("sha256").update(otherThumbnail).digest("hex") }),
       ]));
       expect(payload.canvas).toMatchObject({ contentIndex: 3 });
       expect(images).toHaveLength(3);
-      expect(images.slice(0, 2).every((item: any) => item.data === thumbnail.toString("base64"))).toBe(true);
+      expect(images[0].data).toBe(thumbnail.toString("base64"));
+      expect(images[1].data).toBe(otherThumbnail.toString("base64"));
       expect(images[2].mimeType).toBe("image/svg+xml");
       expect(Buffer.from(images[2].data, "base64").toString("utf8")).toContain("<svg");
+      expect(requestAsset.mock.calls.map(([url]) => url)).toEqual(["https://alipic.lanhuapp.com/a.png", "https://alipic.lanhuapp.com/b.png"]);
+      expect(screenshot).not.toHaveBeenCalled();
     } finally {
       await rm(flowDir, { recursive: true, force: true });
     }
   });
 
-  it("falls back to page screenshots when a provider has no thumbnail URL", async () => {
+  it("rejects missing thumbnails without taking screenshots or saving a flow", async () => {
     const flowDir = await mkdtemp(join(tmpdir(), "lanhu-mcp-server-page-captures-"));
     try {
       const mockplusPage = {
@@ -97,17 +107,20 @@ describe("MCP server", () => {
         url: "https://app.mockplus.cn/app/app-123/design",
         apiResponses: [{ url: "https://app.mockplus.cn/api/app/app-123/pages", status: 200, json: { pages: [{ id: "screen-a", name: "首页" }, { id: "screen-b", name: "详情" }] } }],
       };
+      const screenshot = vi.fn();
+      const openPage = vi.fn(async () => ({ ...mockplusPage, screenshot }));
       const server = createMcpServer({
         config: { projectRoot: flowDir, storageStatePath: "missing", downloadDir: flowDir, flowDir, headless: true, timeoutMs: 1000, maxDownloadBytes: 1000, viewport: { width: 1440, height: 900 } },
-        manager: { openPage: async () => mockplusPage } as any,
+        manager: { openPage } as any,
       });
       const result = await (server as any)._registeredTools.design_connect_pages.handler({ projectUrl: mockplusPage.url, provider: "mockplus", fromPageId: "screen-a", toPageId: "screen-b" }, {});
       const payload = JSON.parse(result.content[0].text);
-      expect(payload.thumbnails).toEqual(expect.arrayContaining([
-        expect.objectContaining({ pageId: "screen-a", source: "page-screenshot" }),
-        expect.objectContaining({ pageId: "screen-b", source: "page-screenshot" }),
-      ]));
-      expect(result.content.filter((item: any) => item.type === "image")).toHaveLength(3);
+      expect(result.isError).toBe(true);
+      expect(payload.code).toBe("THUMBNAIL_UNAVAILABLE");
+      expect(result.content.filter((item: any) => item.type === "image")).toHaveLength(0);
+      expect(openPage).toHaveBeenCalledTimes(1);
+      expect(screenshot).not.toHaveBeenCalled();
+      expect(await readdir(flowDir)).toEqual([]);
     } finally {
       await rm(flowDir, { recursive: true, force: true });
     }
@@ -130,22 +143,67 @@ describe("MCP server", () => {
     expect(result.content.some((item: any) => item.type === "image" && item.mimeType === "image/png")).toBe(true);
   });
 
-  it("uses the Figma file thumbnail when the editor canvas is still blank", async () => {
-    const thumbnail = Buffer.from([137, 80, 78, 71, 1, 2, 3]);
+  it("keeps an explicitly requested screenshot separate from the Figma file cover", async () => {
+    const requestAsset = vi.fn();
     const figmaPage = {
       ...fakePage,
       url: "https://www.figma.com/design/file-123/Coffee?node-id=12-34",
       apiResponses: [{ url: "https://www.figma.com/api/files/file-123", status: 200, json: { meta: { thumbnail_url: "https://s3-alpha.figma.com/thumbnails/file.png" } } }],
-      screenshot: async () => Buffer.from([137, 80, 78, 71]),
+      screenshot: async () => png,
     };
     const server = createMcpServer({
       manager: {
         openPage: async () => figmaPage,
-        requestAsset: async () => ({ status: 200, contentType: "image/png", body: thumbnail }),
+        requestAsset,
       } as any,
     });
     const result = await (server as any)._registeredTools.design_capture_page.handler({ url: figmaPage.url, provider: "figma", fullPage: false }, {});
     const image = result.content.find((item: any) => item.type === "image");
-    expect(image.data).toBe(thumbnail.toString("base64"));
+    expect(image.data).toBe(png.toString("base64"));
+    expect(requestAsset).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["HTTP error", { status: 403, contentType: "image/png", body: png }],
+    ["empty image", { status: 200, contentType: "image/png", body: Buffer.alloc(0) }],
+    ["login page", { status: 200, contentType: "text/html", body: Buffer.from("<html>Login</html>") }],
+    ["missing content type", { status: 200, body: png }],
+    ["HTML advertised as image", { status: 200, contentType: "image/png", body: Buffer.from("<html>Login</html>") }],
+    ["network failure", new Error("connection reset")],
+  ])("rejects %s at the second node and leaves the existing flow unchanged", async (_name, response) => {
+    const flowDir = await mkdtemp(join(tmpdir(), "lanhu-mcp-strict-flow-"));
+    try {
+      const screenshot = vi.fn();
+      let failing = false;
+      const server = createMcpServer({
+        config: { projectRoot: flowDir, storageStatePath: "missing", downloadDir: flowDir, flowDir, headless: true, timeoutMs: 1000, maxDownloadBytes: 1000, viewport: { width: 1440, height: 900 } },
+        manager: {
+          openPage: async () => ({ ...fakePage, screenshot }),
+          requestAsset: async (url: string) => {
+            if (failing && url.endsWith("b.png")) {
+              if (response instanceof Error) throw response;
+              return response;
+            }
+            return { status: 200, contentType: "image/png", body: png };
+          },
+        } as any,
+      });
+      const handler = (server as any)._registeredTools.lanhu_connect_pages.handler;
+      const args = { projectUrl: fakePage.url, fromPageId: "page-a", toPageId: "page-b", label: "original" };
+      const saved = await handler(args, {});
+      expect(saved.isError).not.toBe(true);
+      const path = JSON.parse(saved.content[0].text).path;
+      const original = await readFile(path, "utf8");
+      failing = true;
+      const result = await handler({ ...args, label: "must not persist" }, {});
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text).code).toBe("THUMBNAIL_UNAVAILABLE");
+      expect(result.content).toHaveLength(1);
+      expect(await readFile(path, "utf8")).toBe(original);
+      expect(screenshot).not.toHaveBeenCalled();
+      expect((await readFlow(flowDir, "project-1")).edges).toHaveLength(1);
+    } finally {
+      await rm(flowDir, { recursive: true, force: true });
+    }
   });
 });

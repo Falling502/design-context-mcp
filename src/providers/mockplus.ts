@@ -62,8 +62,9 @@ export function extractMockplusSidebar(input: { page: LoadedPage; includeThumbna
     if (pages.length) break;
   }
   if (!pages.length) pages.push(...domPages(input.page.html || "", sourceUrl, routeInfo.appId));
-  if (!pages.length) pages.push({ provider: "mockplus", projectId: routeInfo.appId, id: routeInfo.appId, name: routeInfo.name || routeInfo.appId, pageUrl: sourceUrl, groupPath: [], selected: false });
-  const structuredPages = pages.length > 1 || pages[0].id !== routeInfo.appId;
+  const warnings = pages.length ? [] : ["Mockplus 页面树未返回，无法确认页面节点；不使用应用入口或截图替代。"];
+  const missingThumbnails = pages.filter((page) => !page.thumbnailUrl).length;
+  if (input.includeThumbnails !== false && missingThumbnails) warnings.push(`Mockplus 未返回 ${missingThumbnails} 个页面的真实缩略图，这些页面暂不能建立缩略图流程。`);
   return {
     provider: "mockplus",
     sourceUrl,
@@ -71,6 +72,6 @@ export function extractMockplusSidebar(input: { page: LoadedPage; includeThumbna
     activePageId: null,
     groups: [],
     pages,
-    warnings: structuredPages ? [] : ["Mockplus 结构化页面接口未返回，当前返回应用入口并保留截图和资源能力。"],
+    warnings,
   };
 }

@@ -87,13 +87,7 @@ export function extractFigmaSidebar(input: { page: LoadedPage; includeThumbnails
     }
     if (pages.length) break;
   }
-  if (!pages.length) {
-    const fallbackId = routeInfo.nodeId || routeInfo.fileKey;
-    const fallbackUrl = new URL(sourceUrl);
-    if (routeInfo.nodeId) fallbackUrl.searchParams.set("node-id", routeInfo.nodeId);
-    pages.push({ provider: "figma", projectId: routeInfo.fileKey, id: fallbackId, name: fileName || routeInfo.name || routeInfo.fileKey, pageUrl: fallbackUrl.toString(), ...(fileThumbnailUrl ? { thumbnailUrl: fileThumbnailUrl } : {}), groupPath: [], selected: Boolean(routeInfo.nodeId), });
-  }
-  const warnings = documentFound ? [] : ["Figma 结构化文件接口未返回，当前返回 URL 节点并保留截图能力。"];
+  const warnings = documentFound ? [] : ["Figma 结构化文件接口未返回，无法确认左侧页面和节点缩略图；不使用文件封面或截图替代。"];
   return {
     provider: "figma",
     sourceUrl,
