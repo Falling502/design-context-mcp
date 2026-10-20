@@ -15,7 +15,7 @@ npx playwright install chromium
 Copy-Item .env.example .env
 ```
 
-`.env` 默认使用项目内的 `.auth/storage-state.json` 保存登录态，使用 `downloads/` 保存下载资源。这两个目录都已加入 `.gitignore`。
+`.env` 默认使用项目内的 `.auth/storage-state.json` 保存登录态，使用 `downloads/` 保存下载资源，并把本地页面流程保存到 `.lanhu/flows/`。这些运行目录都已加入 `.gitignore`。
 
 ## 登录蓝湖
 
@@ -49,7 +49,8 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
       "env": {
         "LANHU_PROJECT_ROOT": "D:/MCP/lanhu-mcp",
         "LANHU_STORAGE_STATE": "D:/MCP/lanhu-mcp/.auth/storage-state.json",
-        "LANHU_DOWNLOAD_DIR": "D:/MCP/lanhu-mcp/downloads"
+        "LANHU_DOWNLOAD_DIR": "D:/MCP/lanhu-mcp/downloads",
+        "LANHU_FLOW_DIR": "D:/MCP/lanhu-mcp/.lanhu/flows"
       }
     }
   }
@@ -97,6 +98,33 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 - `lanhu_list_projects`：从已登录首页提取项目链接；
 - `lanhu_list_pages`：从项目页提取画板/页面链接。
 
+### 选择左侧页面并建立流程
+
+`lanhu_list_sidebar` 会读取设计页左侧真实的分组树。每个页面同时提供唯一 `id`、所属 `groupPath`、缩略图和 `detailDetach` 直达链接，适合先让用户选择开发范围：
+
+```json
+{
+  "url": "https://lanhuapp.com/web/#/item/project/stage?pid=...&tid=...&see=all",
+  "includeThumbnails": true,
+  "includeEmptyGroups": false
+}
+```
+
+选择两个页面后，使用 `lanhu_connect_pages` 把页面跳转保存到本地流程文件。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
+
+```json
+{
+  "projectUrl": "https://lanhuapp.com/web/#/item/project/stage?pid=...&tid=...&see=all",
+  "fromPageId": "页面唯一 ID",
+  "toPageId": "另一个页面唯一 ID",
+  "label": "提交",
+  "condition": "表单校验通过",
+  "description": "用户提交后进入审核页"
+}
+```
+
+流程文件默认写入 `.lanhu/flows/<projectId>.json`，可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow` 返回保存的节点和边；`lanhu_get_flow_context` 额外返回 `flowchart LR` Mermaid 图和按页面整理的开发上下文，方便 AI 理解页面模块之间的逻辑。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
@@ -104,6 +132,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 | `LANHU_PROJECT_ROOT` | 当前目录 | `.env`、`.auth` 和下载目录的相对路径基准 |
 | `LANHU_STORAGE_STATE` | `.auth/storage-state.json` | Playwright 登录态文件 |
 | `LANHU_DOWNLOAD_DIR` | `downloads` | 资源下载目录 |
+| `LANHU_FLOW_DIR` | `.lanhu/flows` | 页面流程 JSON 目录 |
 | `LANHU_BROWSER_EXECUTABLE_PATH` | Playwright bundled browser | 可选的 Chrome/Chromium 可执行文件路径；Playwright 无头 shell 不可用时可指定系统浏览器 |
 | `LANHU_HEADLESS` | `true` | MCP 调用时是否无头运行 Chromium |
 | `LANHU_TIMEOUT_MS` | `30000` | 页面和资源请求超时 |
