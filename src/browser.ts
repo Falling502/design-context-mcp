@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
-import { chromium, type APIResponse, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type APIResponse, type Browser, type BrowserContext, type Page, type Response } from "playwright";
 import type { AppConfig } from "./config.js";
 import { McpError } from "./errors.js";
 import { assertTrustedAssetUrl, assertTrustedPageUrl } from "./security.js";
@@ -75,36 +75,57 @@ async function readPageData(page: Page, config: AppConfig, responses: AssetRespo
 export function createBrowserManager(config: AppConfig): BrowserManager {
   let browser: Browser | undefined;
   let context: BrowserContext | undefined;
+  let startup: Promise<void> | undefined;
+  let sharedPage: Page | undefined;
+  let pageQueue = Promise.resolve();
 
   const ensure = async (): Promise<void> => {
-    if (context) return;
+    if (startup) return startup;
+    if (context && browser?.isConnected()) return;
     if (!existsSync(config.storageStatePath)) {
       throw new McpError("AUTH_REQUIRED", "没有找到蓝湖登录态。", "先运行 npm run auth 完成浏览器登录。");
     }
+    startup = (async () => {
+      try {
+        const executablePath = config.browserExecutablePath || chromium.executablePath();
+        const launchOptions: Parameters<typeof chromium.launch>[0] = { headless: config.headless };
+        if (executablePath && existsSync(executablePath)) launchOptions.executablePath = executablePath;
+        browser = await chromium.launch(launchOptions);
+        context = await browser.newContext({
+          storageState: config.storageStatePath,
+          viewport: config.viewport,
+        });
+        sharedPage = undefined;
+      } catch (error) {
+        await browser?.close().catch(() => undefined);
+        browser = undefined;
+        context = undefined;
+        throw new McpError("BROWSER_UNAVAILABLE", "无法启动 Chromium 浏览器。", "运行 npx playwright install chromium 后重试。", error instanceof Error ? error.message : undefined);
+      }
+    })();
     try {
-      const executablePath = config.browserExecutablePath || chromium.executablePath();
-      const launchOptions: Parameters<typeof chromium.launch>[0] = { headless: config.headless };
-      if (executablePath && existsSync(executablePath)) launchOptions.executablePath = executablePath;
-      browser = await chromium.launch(launchOptions);
-      context = await browser.newContext({
-        storageState: config.storageStatePath,
-        viewport: config.viewport,
-      });
-    } catch (error) {
-      await browser?.close().catch(() => undefined);
-      browser = undefined;
-      throw new McpError("BROWSER_UNAVAILABLE", "无法启动 Chromium 浏览器。", "运行 npx playwright install chromium 后重试。", error instanceof Error ? error.message : undefined);
+      await startup;
+    } finally {
+      startup = undefined;
     }
   };
 
   const openPage = async (rawUrl: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage> => {
     const url = assertTrustedPageUrl(rawUrl).toString();
-    await ensure();
-    const page = await context!.newPage();
-    if (options?.viewport) await page.setViewportSize(options.viewport);
+    const previous = pageQueue;
+    let release!: () => void;
+    pageQueue = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    let page: Page;
+    try {
+      await ensure();
+      if (!sharedPage || sharedPage.isClosed()) sharedPage = await context!.newPage();
+      page = sharedPage;
+      await page.setViewportSize(options?.viewport || config.viewport);
+    } catch (error) { release(); throw error; }
     const responseRecords: AssetResponseRecord[] = [];
     const navigationResponsePromises: Promise<ApiJsonResponse | undefined>[] = [];
-    page.on("response", (response) => {
+    const onResponse = (response: Response) => {
       const record = responseRecord(response);
       if (record.status >= 200 && record.status < 400) responseRecords.push(record);
       if (record.status >= 200 && record.status < 300 && isProjectNavigationApi(record.url)) {
@@ -116,22 +137,43 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
           }
         })());
       }
-    });
+    };
+    page.on("response", onResponse);
+    const navigationReady = new URL(url).hash.includes("/item/")
+      ? page.waitForResponse((response) => response.status() === 200 && new URL(response.url()).pathname === "/api/project/images", { timeout: config.timeoutMs }).then((response) => response.finished()).catch(() => undefined)
+      : Promise.resolve();
     try {
+      // Reload the existing tab for same-document/hash routes so navigation APIs
+      // are refreshed as well. The browser, context and tab remain the same.
+      const current = new URL(page.url());
+      const target = new URL(url);
+      if (current.origin === target.origin && current.pathname === target.pathname && current.search === target.search) {
+        await page.goto("about:blank", { timeout: config.timeoutMs });
+      }
       const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: config.timeoutMs });
       if (response && response.status() >= 400) {
         throw new McpError("PAGE_LOAD_FAILED", `蓝湖页面返回 HTTP ${response.status()}。`, "确认当前账号有权限访问该页面。");
       }
       await page.waitForLoadState("networkidle", { timeout: Math.min(2_000, config.timeoutMs) }).catch(() => undefined);
+      await navigationReady;
       const apiResponses = (await Promise.all(navigationResponsePromises)).filter((item): item is ApiJsonResponse => item !== undefined);
       const data = await readPageData(page, config, responseRecords, apiResponses);
+      let released = false;
       return {
         ...data,
         screenshot: (fullPage) => page.screenshot({ type: "png", fullPage }),
-        close: () => page.close(),
+        close: async () => {
+          if (released) return;
+          released = true;
+          page.off("response", onResponse);
+          release();
+        },
       };
     } catch (error) {
+      page.off("response", onResponse);
       await page.close().catch(() => undefined);
+      if (sharedPage === page) sharedPage = undefined;
+      release();
       if (error instanceof McpError) throw error;
       throw new McpError("PAGE_LOAD_FAILED", "蓝湖页面加载失败。", "确认 URL、网络和登录态后重试。", error instanceof Error ? error.message : undefined);
     }
@@ -150,26 +192,24 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     } catch (error) {
       throw new McpError("DOWNLOAD_FAILED", "资源请求失败。", "确认资源仍可访问后重试。", error instanceof Error ? error.message : undefined);
     }
-    const headers = response.headers();
-    const rawLength = headers["content-length"];
-    const contentLength = rawLength && /^\d+$/.test(rawLength) ? Number(rawLength) : undefined;
-    if (contentLength !== undefined && contentLength > config.maxDownloadBytes) {
-      throw new McpError("DOWNLOAD_TOO_LARGE", "资源超过单文件大小限制。", "选择较小的资源或提高 LANHU_MAX_DOWNLOAD_BYTES。");
-    }
-    const body = await response.body();
-    return {
-      status: response.status(),
-      contentType: headers["content-type"],
-      contentLength,
-      body,
-    };
+    try {
+      const headers = response.headers();
+      const rawLength = headers["content-length"];
+      const contentLength = rawLength && /^\d+$/.test(rawLength) ? Number(rawLength) : undefined;
+      if (contentLength !== undefined && contentLength > config.maxDownloadBytes) {
+        throw new McpError("DOWNLOAD_TOO_LARGE", "资源超过单文件大小限制。", "选择较小的资源或提高 LANHU_MAX_DOWNLOAD_BYTES。");
+      }
+      return { status: response.status(), contentType: headers["content-type"], contentLength, body: await response.body() };
+    } finally { await response.dispose(); }
   };
 
   const close = async (): Promise<void> => {
+    await startup?.catch(() => undefined);
     await context?.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
     context = undefined;
     browser = undefined;
+    sharedPage = undefined;
   };
 
   return { ensure, openPage, requestAsset, close };

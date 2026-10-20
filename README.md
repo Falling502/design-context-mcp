@@ -27,6 +27,8 @@ npm run auth
 
 浏览器窗口打开后，手动完成蓝湖账号、短信或企业 SSO 登录，回到终端按 Enter。程序会把 storage state 写入 `.auth/storage-state.json`，不会把 Cookie 或 Token 打到日志中。
 
+MCP 常驻运行后，连续工具调用复用同一浏览器、登录上下文和工作标签页。页面读取会排队使用标签页；下载直接复用登录上下文，不新开窗口或标签页。`LANHU_HEADLESS=true` 是默认值，正常调用不会弹出浏览器窗口。独立登录、重新启动 MCP 服务或独立运行实测命令会启动各自的浏览器进程，浏览器意外断开后会按需重建。
+
 ## 构建和启动
 
 ```powershell
@@ -102,6 +104,8 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 
 `lanhu_list_sidebar` 会读取设计页左侧真实的分组树。每个页面同时提供唯一 `id`、所属 `groupPath`、缩略图和 `detailDetach` 直达链接，适合先让用户选择开发范围：
 
+图片要求同时适用于实际提取和验收：默认提取缩略图时，工具先逐张下载页面自身原图，校验 HTTP、非空内容、MIME、图片文件头和大小限制。任一页面缺图或无法下载就返回明确错误，不返回部分成功的页面列表，不用截图、文件封面、其他页面图片或生成图补齐。成功结果的 `thumbnailChecks` 记录各页面原图 URL、字节数和 SHA-256。`includeThumbnails=false` 仅返回文字目录，不返回未经校验的图片地址。
+
 ```json
 {
   "url": "https://lanhuapp.com/web/#/item/project/stage?pid=...&tid=...&see=all",
@@ -110,7 +114,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 }
 ```
 
-选择两个页面后，使用 `lanhu_connect_pages` 把页面跳转保存到本地流程文件。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
+选择两个页面后，使用 `lanhu_connect_pages` 把页面跳转保存到本地流程文件。结果包含每个流程节点对应的原始图片 MCP 内容块，以及嵌入这些原图的 SVG 连线画布；继续连接页面会保留全部已连接节点和连线。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
 
 ```json
 {
@@ -124,6 +128,8 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 ```
 
 流程文件默认写入 `.lanhu/flows/<projectId>.json`，可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow` 返回保存的节点和边；`lanhu_get_flow_context` 额外返回 `flowchart LR` Mermaid 图和按页面整理的开发上下文，方便 AI 理解页面模块之间的逻辑。
+
+连线写入前必须成功下载并校验全部流程节点的图片。缺图、空文件、伪图片、下载失败均直接报错，已有流程文件保持原样。读取流程和上下文也遵守同样的图片提取标准；截图工具只有在明确调用时使用，不参与补图。当前 master 只交付蓝湖；Figma、摹客的适配仍在独立功能分支，等待 Figma 配额恢复后完成联测再合并。
 
 ## 环境变量
 

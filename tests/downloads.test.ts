@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -47,5 +47,22 @@ describe("downloadAsset", () => {
       assetUrl: "https://lhcdn.lanhuapp.com/icon.png",
       config: { downloadDir, maxDownloadBytes: 10 } as any,
     })).rejects.toMatchObject({ code: "DOWNLOAD_TOO_LARGE" });
+  });
+
+  it.each([
+    ["empty response", "image/png", Buffer.alloc(0)],
+    ["HTML advertised as PNG", "image/png", Buffer.from("<html>Login</html>")],
+    ["login HTML", "text/html", Buffer.from("<html>Login</html>")],
+    ["JSON error", "application/json", Buffer.from('{"error":"expired"}')],
+  ])("rejects %s without writing a replacement file", async (_name, contentType, body) => {
+    const downloadDir = await mkdtemp(join(tmpdir(), "lanhu-mcp-download-"));
+    tempDirs.push(downloadDir);
+    await expect(downloadAsset({
+      manager: { requestAsset: async () => ({ status: 200, contentType, body }) },
+      pageUrl: "https://lanhuapp.com/web/#/item/demo/page-42",
+      assetUrl: "https://lhcdn.lanhuapp.com/icon.png",
+      config: { downloadDir, maxDownloadBytes: 1024 },
+    })).rejects.toMatchObject({ code: "DOWNLOAD_FAILED" });
+    expect(await readdir(downloadDir)).toEqual([]);
   });
 });

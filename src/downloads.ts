@@ -4,6 +4,7 @@ import { basename, extname, join } from "node:path";
 import type { AppConfig } from "./config.js";
 import type { BrowserManager, AssetRequestResult } from "./browser.js";
 import { McpError } from "./errors.js";
+import { imageMatchesMime } from "./image-content.js";
 import { assertInsideDirectory, assertTrustedAssetUrl, assertTrustedPageUrl, safeFilename } from "./security.js";
 
 export interface DownloadedAsset {
@@ -83,6 +84,9 @@ function validateResponse(response: AssetRequestResult, maxBytes: number): void 
   if (response.status < 200 || response.status >= 300) {
     throw new McpError("DOWNLOAD_FAILED", `资源返回 HTTP ${response.status}。`, "确认页面仍可访问后重试。");
   }
+  if (response.body.length === 0) {
+    throw new McpError("DOWNLOAD_FAILED", "资源下载返回空文件。", "确认原始资源仍可下载后重试。");
+  }
   if (response.contentLength !== undefined && response.contentLength > maxBytes) {
     throw new McpError("DOWNLOAD_TOO_LARGE", "资源超过单文件大小限制。", "选择较小的资源或提高 LANHU_MAX_DOWNLOAD_BYTES。");
   }
@@ -98,6 +102,12 @@ export async function downloadAsset(input: DownloadAssetInput): Promise<Download
   validateResponse(response, input.config.maxDownloadBytes);
 
   const mimeType = contentTypeOnly(response.contentType);
+  if (mimeType === "text/html" || mimeType === "application/xhtml+xml" || mimeType === "application/json") {
+    throw new McpError("DOWNLOAD_FAILED", "资源接口返回了网页或 JSON，未返回可下载资源。", "确认原始资源地址和登录态后重试。");
+  }
+  if (mimeType?.startsWith("image/") && !imageMatchesMime(response.body, mimeType)) {
+    throw new McpError("DOWNLOAD_FAILED", "资源内容与图片格式不符或格式不受支持。", "检查平台返回的原始图片后重试；不会生成或替换图片。");
+  }
   const filename = filenameFromResponse(assetUrl, input.filename, mimeType);
   await mkdir(input.config.downloadDir, { recursive: true });
   const initialPath = assertInsideDirectory(join(input.config.downloadDir, filename), input.config.downloadDir);
