@@ -38,4 +38,12 @@ describe("local Lanhu flow store", () => {
       await rm(tempDir, { recursive: true, force: true });
     }
   });
+
+  it("preserves editor notes and positions when MCP adds a connection", () => {
+    const flow = upsertFlowConnection(createEmptyFlow({ id: "project-1" }, "source"), pageA, pageB);
+    flow.nodes[0].description = "已有开发说明";
+    flow.nodes[0].position = { x: 90, y: 70 };
+    const updated = upsertFlowConnection(flow, pageA, pageB, { label: "再次提交" });
+    expect(updated.nodes[0]).toMatchObject({ description: "已有开发说明", position: { x: 90, y: 70 } });
+  });
 });

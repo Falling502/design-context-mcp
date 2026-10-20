@@ -39,6 +39,7 @@ describe("MCP server", () => {
       "lanhu_read_page", "lanhu_capture_page", "lanhu_list_assets",
       "lanhu_download_asset", "lanhu_open_page", "lanhu_list_projects", "lanhu_list_pages",
       "lanhu_list_sidebar", "lanhu_connect_pages", "lanhu_get_flow", "lanhu_get_flow_context",
+      "lanhu_open_flow_editor",
     ]));
   });
 

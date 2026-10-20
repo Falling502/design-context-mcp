@@ -11,6 +11,7 @@ export type ErrorCode =
   | "SIDEBAR_UNAVAILABLE"
   | "PAGE_NOT_FOUND"
   | "FLOW_INVALID"
+  | "FLOW_CONFLICT"
   | "FLOW_WRITE_FAILED";
 
 export class McpError extends Error {
