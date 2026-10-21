@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMcpServer } from "../src/server.js";
 import { readFlow } from "../src/flow-store.js";
+import { McpError } from "../src/errors.js";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq1sAAAAASUVORK5CYII=", "base64");
 
@@ -30,6 +31,47 @@ const fakePage = {
 };
 
 describe("MCP server", () => {
+  it("routes element selection and copy checks through the leased tab without screenshots", async () => {
+    const payload = { source: "lanhu-annotation-panel", layerId: "5", typography: { fontSize: { value: 12, unit: "px" } } };
+    const inspectElement = vi.fn(async () => payload);
+    const close = vi.fn(async () => undefined);
+    const screenshot = vi.fn();
+    const openPage = vi.fn(async () => ({ ...fakePage, inspectElement, close, screenshot }));
+    const server = createMcpServer({ manager: { openPage } as any });
+    const handler = (server as any)._registeredTools.lanhu_inspect_element.handler;
+    const result = await handler({ url: fakePage.url, layerId: "5", copyFields: ["fontSize"] }, {});
+    expect(JSON.parse(result.content[0].text)).toEqual(payload);
+    expect(openPage).toHaveBeenCalledWith(fakePage.url, { waitForProjectNavigation: false });
+    expect(inspectElement).toHaveBeenCalledWith({ layerId: "5", point: undefined, copyFields: ["fontSize"] });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(screenshot).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous element selection before opening a browser and releases failed inspections", async () => {
+    const close = vi.fn(async () => undefined);
+    const openPage = vi.fn(async () => ({ ...fakePage, close, inspectElement: async () => { throw new McpError("ELEMENT_NOT_FOUND", "missing", "list again"); } }));
+    const server = createMcpServer({ manager: { openPage } as any });
+    const handler = (server as any)._registeredTools.lanhu_inspect_element.handler;
+    const invalid = await handler({ url: fakePage.url, layerId: "5", point: { x: 10, y: 10 } }, {});
+    expect(invalid.isError).toBe(true);
+    expect(JSON.parse(invalid.content[0].text).code).toBe("ELEMENT_INVALID");
+    expect(openPage).not.toHaveBeenCalled();
+    const missing = await handler({ url: fakePage.url, layerId: "missing" }, {});
+    expect(missing.isError).toBe(true);
+    expect(JSON.parse(missing.content[0].text).code).toBe("ELEMENT_NOT_FOUND");
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes element catalog pagination through to the browser", async () => {
+    const listElements = vi.fn(async () => ({ total: 3, elements: [{ layerId: "14" }] }));
+    const close = vi.fn(async () => undefined);
+    const server = createMcpServer({ manager: { openPage: async () => ({ ...fakePage, listElements, close }) } as any });
+    const result = await (server as any)._registeredTools.lanhu_list_elements.handler({ url: fakePage.url, limit: 1, offset: 1 }, {});
+    expect(JSON.parse(result.content[0].text).elements).toEqual([{ layerId: "14" }]);
+    expect(listElements).toHaveBeenCalledWith(1, 1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it("registers the page and asset tools", () => {
     const server = createMcpServer({
       manager: {} as any,
@@ -40,6 +82,7 @@ describe("MCP server", () => {
       "lanhu_download_asset", "lanhu_open_page", "lanhu_list_projects", "lanhu_list_pages",
       "lanhu_list_sidebar", "lanhu_connect_pages", "lanhu_get_flow", "lanhu_get_flow_context",
       "lanhu_open_flow_editor",
+      "lanhu_list_elements", "lanhu_inspect_element",
     ]));
   });
 

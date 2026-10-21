@@ -5,6 +5,7 @@ import type { AppConfig } from "./config.js";
 import { McpError } from "./errors.js";
 import { assertTrustedAssetUrl, assertTrustedPageUrl } from "./security.js";
 import type { ApiJsonResponse, AssetResponseRecord, PageLink } from "./types.js";
+import { inspectElement, listElements, type ElementTarget } from "./element-inspector.js";
 
 export interface AssetRequestResult {
   status: number;
@@ -23,15 +24,22 @@ export interface LoadedPage {
   performanceUrls: string[];
   responses: AssetResponseRecord[];
   apiResponses: ApiJsonResponse[];
+  listElements(limit?: number, offset?: number): ReturnType<typeof listElements>;
+  inspectElement(input: ElementTarget): ReturnType<typeof inspectElement>;
   screenshot(fullPage: boolean): Promise<Buffer>;
   close(): Promise<void>;
 }
 
 export interface BrowserManager {
   ensure(): Promise<void>;
-  openPage(url: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage>;
+  openPage(url: string, options?: BrowserPageOptions): Promise<LoadedPage>;
   requestAsset(url: string, referer: string): Promise<AssetRequestResult>;
   close(): Promise<void>;
+}
+
+export interface BrowserPageOptions {
+  viewport?: { width: number; height: number };
+  waitForProjectNavigation?: boolean;
 }
 
 type ResponseLike = Pick<APIResponse, "headers" | "status" | "url">;
@@ -57,7 +65,7 @@ function responseRecord(response: ResponseLike): AssetResponseRecord {
   };
 }
 
-async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close">> {
+async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close" | "listElements" | "inspectElement">> {
   const [html, title, text, links, performanceUrls] = await Promise.all([
     page.content(),
     page.title().catch(() => ""),
@@ -110,7 +118,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     }
   };
 
-  const openPage = async (rawUrl: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage> => {
+  const openPage = async (rawUrl: string, options?: BrowserPageOptions): Promise<LoadedPage> => {
     const url = assertTrustedPageUrl(rawUrl).toString();
     const previous = pageQueue;
     let release!: () => void;
@@ -139,7 +147,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
       }
     };
     page.on("response", onResponse);
-    const navigationReady = new URL(url).hash.includes("/item/")
+    const navigationReady = options?.waitForProjectNavigation !== false && new URL(url).hash.includes("/item/")
       ? page.waitForResponse((response) => response.status() === 200 && new URL(response.url()).pathname === "/api/project/images", { timeout: config.timeoutMs }).then((response) => response.finished()).catch(() => undefined)
       : Promise.resolve();
     try {
@@ -161,6 +169,8 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
       let released = false;
       return {
         ...data,
+        listElements: (limit, offset) => listElements(page, config.timeoutMs, limit, offset),
+        inspectElement: (input) => inspectElement(page, input, config.timeoutMs),
         screenshot: (fullPage) => page.screenshot({ type: "png", fullPage }),
         close: async () => {
           if (released) return;

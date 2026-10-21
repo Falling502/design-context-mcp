@@ -2,12 +2,13 @@ import { flowThumbnailContent, verifyExtractedThumbnails, type ImageContent, typ
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { createBrowserManager, type BrowserManager, type LoadedPage } from "./browser.js";
+import { createBrowserManager, type BrowserManager, type BrowserPageOptions, type LoadedPage } from "./browser.js";
 import { loadConfig, type AppConfig } from "./config.js";
 import { downloadAsset } from "./downloads.js";
 import { errorToJson, McpError } from "./errors.js";
 import { extractAssets, filterAssets } from "./assets.js";
 import { readPageDom } from "./page-reader.js";
+import { copyableFields } from "./element-inspector.js";
 import { extractSidebar } from "./sidebar.js";
 import { buildFlowContext } from "./flow-context.js";
 import { readFlow, readFlowSnapshot, upsertFlowConnection, writeFlow, type FlowDocument } from "./flow-store.js";
@@ -99,7 +100,7 @@ async function withPage<T>(
   manager: BrowserManager,
   url: string,
   action: (page: LoadedPage) => Promise<T>,
-  options?: { viewport?: { width: number; height: number } },
+  options?: BrowserPageOptions,
 ): Promise<T> {
   const page = await manager.openPage(url, options);
   try {
@@ -212,6 +213,32 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const url = new URL(editor.url);
     if (projectUrl) url.searchParams.set("projectUrl", projectUrl);
     return { content: [textContent({ url: url.toString(), instructions: "打开网址后，选择左侧缩略图加入画布。从页面右侧连接点拖到另一页面，或切换连线模式点击起点和终点。右侧可填写模块需求、页面说明、连线条件，点击保存后 AI 可读取。" })] };
+  }));
+
+  server.registerTool("lanhu_list_elements", {
+    title: "列出蓝湖标注图层",
+    description: "从具体蓝湖设计标注页列出图层 ID、浏览器视口坐标和可见范围，供元素检查工具选择。",
+    inputSchema: {
+      url: pageUrlSchema,
+      limit: z.number().int().min(1).max(1_000).default(200),
+      offset: z.number().int().min(0).default(0),
+    },
+  }, async ({ url, limit, offset }) => safely(async () => withPage(manager, url, async (page) => ({
+    content: [textContent(await page.listElements(limit, offset))],
+  }), { waitForProjectNavigation: false })));
+
+  server.registerTool("lanhu_inspect_element", {
+    title: "读取蓝湖元素标注样式",
+    description: "点击指定图层 ID 或浏览器视口坐标，切换 Web/px 并读取右侧真实标注：位置、尺寸、字体、字重、字号、行高、字距、颜色和原文。可逐字段点击复制并校验，缺失字段不推测。禁止截图识别替代。",
+    inputSchema: {
+      url: pageUrlSchema,
+      layerId: z.string().regex(/^[\w:.-]{1,200}$/).optional().describe("当前设计版本的图层 ID；与 point 二选一"),
+      point: z.object({ x: z.number().finite().nonnegative(), y: z.number().finite().nonnegative() }).optional().describe("浏览器视口 CSS 像素坐标，不是设计稿逻辑坐标"),
+      copyFields: z.array(z.enum(copyableFields)).max(copyableFields.length).default([]).describe("额外点击右侧字段并核对复制值；结束后恢复浏览器剪贴板"),
+    },
+  }, async ({ url, layerId, point, copyFields }) => safely(async () => {
+    if (Boolean(layerId) === Boolean(point)) throw new McpError("ELEMENT_INVALID", "必须且只能提供 layerId 或 point 其中一个。", "先调用 lanhu_list_elements 获取图层 ID，或传入视口坐标。");
+    return withPage(manager, url, async (page) => ({ content: [textContent(await page.inspectElement({ layerId, point, copyFields }))] }), { waitForProjectNavigation: false });
   }));
 
   server.registerTool("lanhu_read_page", {

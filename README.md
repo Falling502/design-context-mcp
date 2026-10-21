@@ -100,6 +100,36 @@ MCP 使用 stdio。交互式流程编辑器按需在本机 `127.0.0.1` 的空闲
 - `lanhu_list_projects`：从已登录首页提取项目链接；
 - `lanhu_list_pages`：从项目页提取画板/页面链接。
 
+### 读取元素的字体、尺寸和间距标注
+
+先从 `lanhu_list_sidebar` 获得某个页面的 `pageUrl`（`detailDetach` 链接），用 `lanhu_list_elements` 列出该设计版本的图层 ID。目录支持 `limit`、`offset` 分页，返回的 `bounds` 是浏览器视口 CSS 像素坐标，不是设计稿的逻辑坐标；图层 ID 仅属于当前页面和版本。
+
+```json
+{
+  "url": "https://lanhuapp.com/web/#/item/project/detailDetach?pid=...&image_id=...",
+  "limit": 200,
+  "offset": 0
+}
+```
+
+随后调用 `lanhu_inspect_element`，使用 `layerId` 或 `point: {"x": 600, "y": 400}` 二选一选择画布元素。工具真实点击图层、确认选中状态、切换到蓝湖 Web/px 标注，再读取右侧面板。下面的 `copyFields` 为可选项，会额外点击各字段并核对浏览器剪贴板写入：
+
+```json
+{
+  "url": "https://lanhuapp.com/web/#/item/project/detailDetach?pid=...&image_id=...",
+  "layerId": "5",
+  "copyFields": ["width", "fontSize", "letterSpacing", "lineHeight", "content", "color"]
+}
+```
+
+结果包含 `source: "lanhu-annotation-panel"`、位置、宽高、透明度，以及 `typography` 中的字体、字重、字号、行高、字距、对齐和正文。位置和尺寸使用设计稿逻辑像素（`coordinateSpace: "lanhu-design-logical-px"`），点击输入使用浏览器视口坐标（`selectionCoordinateSpace: "browser-viewport-css-px"`），两者不混用。测量值明确带有 `value` 和 `unit`；`raw` 保留右侧原始字段、颜色和已有代码。正文保留前导空格和换行。面板空字段返回 `null` 并列入 `missingFields`，不会读取蓝湖网站自身的 CSS 字体冒充设计值，不使用截图或 OCR。
+
+字距与元素间距分别处理：`letterSpacing` 来自右侧“空间/字间距”；`distances` 仅保留蓝湖当前实际显示的距离标注。没有标注的 padding、margin 和元素间距不推算、不当作 CSS 值返回。
+
+`copyFields` 支持 `width`、`height`、`opacity`、`fontSize`、`letterSpacing`、`lineHeight`、`content`、`color`。复制前写入一次性标记，避免旧剪贴板内容造成假成功，结束后恢复原内容；访问失败、复制未发生或值不一致均报 `CLIPBOARD_FAILED`。比较时只容许 Windows 的 CRLF/LF 换行转换，两份原值均保留，`comparison` 标明是否发生换行规范化。
+
+这两个工具复用 MCP 当前浏览器、会话、工作标签页及访问队列，不另开窗口；不会上传或修改蓝湖设计内容。Figma 和摹客不在此元素检查功能的交付范围内。
+
 ### 选择左侧页面并建立流程
 
 需要手动画线和填写说明时，调用 `lanhu_open_flow_editor`，传入可选的 `projectUrl`，打开返回的本地网址。也可以在本项目运行：
