@@ -31,7 +31,7 @@ Figma 还支持官方 REST API：将个人访问令牌保存在本机 `.auth/fig
 npm run auth
 ```
 
-浏览器窗口打开后，手动完成蓝湖账号、短信或企业 SSO 登录，回到终端按 Enter。程序会把 storage state 写入 `.auth/storage-state.json`，不会把 Cookie 或 Token 打到日志中。
+浏览器窗口打开后，手动完成蓝湖账号、短信或企业 SSO 登录，回到终端按 Enter。程序会把 storage state 写入 `.auth/storage-state.json`，不会把 Cookie 或 Token 打到日志中。常驻 MCP 期间页面读取与资源下载复用浏览器、登录上下文和工作标签页，并将页面读取排队；独立登录进程、MCP 重启和单独运行的实测命令各自启动浏览器。
 
 也可以用同一个命令保存 Figma 或 Mockplus 会话：
 
@@ -129,7 +129,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 }
 ```
 
-选择两个页面后，使用 `lanhu_connect_pages` 把页面跳转保存到本地流程文件。返回结果会先给出 JSON 元数据，再附上连线两端各自的 MCP `image` 内容块和一张带箭头的 SVG 流程画布；客户端支持图片时，流程节点会直接显示页面缩略图，页面名称只用于标识。流程连线要求左侧页面树为每个节点提供 `thumbnailUrl`，并要求缩略图以 `image/*` 内容成功下载；缺图、空响应、非图片响应或下载失败会直接返回错误，不会用页面截图或其他图片替代，也不会保存不完整的流程文件。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
+选择页面后，使用 `lanhu_connect_pages` 将跳转保存到本地流程文件。结果会附上所有流程节点各自的原图内容块和带箭头的 SVG 画布，已有节点和连线会保留。缺图、空响应、非图片响应或下载失败会直接报错，不会用截图或其他图片替代，也不会保存不完整的流程文件。`label` 是短标签，`condition` 描述进入目标页的条件，`description` 可以记录完整业务说明：
 
 ```json
 {
@@ -143,6 +143,10 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 ```
 
 流程文件默认写入 `.lanhu/flows/<projectId>.json`；Figma 和 Mockplus 会使用带平台前缀的文件名，避免项目 ID 冲突。可用 `LANHU_FLOW_DIR` 修改目录。蓝湖内容仍只读，连线和文字说明只写入本地文件。`lanhu_get_flow`、`lanhu_get_flow_context` 以及对应的 `design_*` 流程工具也会为已连线节点返回图片内容块；JSON 中的 `thumbnails` 数组用 `pageId`、`sourceUrl`、`sha256`、`bytes` 和 `contentIndex` 把原始下载内容对应回流程节点，图片字节不作替换。Mermaid 图继续提供文本兼容表示，图片内容块是节点视觉展示的来源。
+
+`lanhu_open_flow_editor` 打开本机交互画布：从左侧目录拖入页面原图、拖拽连接点画线或用连线模式点选页面，并填写模块需求、页面说明和跳转条件。保存前会重新下载校验所有节点原图，再检查流程修订号与写锁。
+
+`lanhu_list_elements` 列出蓝湖标注页图层 ID 和视口坐标；`lanhu_inspect_element` 通过图层 ID 或坐标选择元素，读取右侧真实字体、尺寸、颜色、字距和文本，也可点击右侧字段复制并核验剪贴板。缺失值不推测，不使用截图 OCR。
 
 截图工具仅在用户明确请求截图时使用。流程缩略图不会调用截图工具；Figma 文件封面也不能替代指定节点的缩略图。缺图会返回 `THUMBNAIL_UNAVAILABLE`，资源下载失败会返回 `DOWNLOAD_FAILED` 等明确错误，现有流程文件不会因此被改写。
 
@@ -164,7 +168,7 @@ Figma 官方 API 模式将 CANVAS/SECTION/GROUP 保留为分组，分组中的 F
 
 摹客（Mockplus）的页面图片来自其设计模块接口的 `thumbURL` 或该页面自身的 `imageURL`。`imageURL` 是平台原始页面图片，不是浏览器截图。本适配器支持的是 `app.mockplus.cn`，不代表已支持墨刀。
 
-当前实测结果（2026-10-20）：蓝湖 91/91、摹客 100/100 个左侧页面均有自身图片，已逐个成功下载并校验文件 SHA-256，两个平台的缩略图连线和上下文读取通过，截图调用为 0 次。Figma 令牌验证成功，文件结构及指定 `338:4885` 节点已由官方 API 确认，3 个节点的官方 PNG 已成功导出下载；完整适配联测仍受 Starter/low 配额 HTTP 429 限制，服务端要求约 41 小时后重试。Figma 全量页面图片和完整流程尚未通过实时验收，不能视为适配完成，也未因此合并主分支。显式截图工具不能绕过这些限制。
+历史报告（2026-10-20）记录蓝湖和摹客逐页原图验收通过；Figma 此前受 HTTP 429 限制，旧诊断和导出记录不算配额恢复后的验收。只有新的全量实时报告能作为 Figma 完成依据。目标平台是蓝湖、Figma、摹客（Mockplus），不包含墨刀。
 
 ## 环境变量
 

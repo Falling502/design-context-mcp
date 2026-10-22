@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
-import { chromium, request, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, request, type APIRequestContext, type APIResponse, type Browser, type BrowserContext, type Page, type Response } from "playwright";
 import type { AppConfig } from "./config.js";
 import { McpError } from "./errors.js";
 import { assertTrustedAssetUrl, assertTrustedDesignPageUrl } from "./security.js";
 import type { ApiJsonResponse, AssetResponseRecord, PageLink } from "./types.js";
 import { assertProviderUrl, detectProvider, isProviderNavigationApi, navigationWaitUntil, normalizeProviderUrl } from "./providers/registry.js";
 import { createFigmaApiClient } from "./providers/figma-api.js";
+import { inspectElement, listElements, type ElementTarget } from "./element-inspector.js";
 
 export interface AssetRequestResult {
   status: number;
@@ -26,15 +27,22 @@ export interface LoadedPage {
   responses: AssetResponseRecord[];
   apiResponses: ApiJsonResponse[];
   assetMimeTypes?: Record<string, string>;
+  listElements(limit?: number, offset?: number): ReturnType<typeof listElements>;
+  inspectElement(input: ElementTarget): ReturnType<typeof inspectElement>;
   screenshot(fullPage: boolean): Promise<Buffer>;
   close(): Promise<void>;
 }
 
 export interface BrowserManager {
   ensure(url?: string): Promise<void>;
-  openPage(url: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage>;
+  openPage(url: string, options?: BrowserPageOptions): Promise<LoadedPage>;
   requestAsset(url: string, referer: string): Promise<AssetRequestResult>;
   close(): Promise<void>;
+}
+
+export interface BrowserPageOptions {
+  viewport?: { width: number; height: number };
+  waitForProjectNavigation?: boolean;
 }
 
 type ResponseLike = Pick<APIResponse, "headers" | "status" | "url">;
@@ -68,7 +76,7 @@ function figmaFileKey(rawUrl: string): string | undefined {
   }
 }
 
-async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close">> {
+async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close" | "listElements" | "inspectElement">> {
   const [html, title, text, links, performanceUrls] = await Promise.all([
     page.content(),
     page.title().catch(() => ""),
@@ -86,6 +94,10 @@ async function readPageData(page: Page, config: AppConfig, responses: AssetRespo
 export function createBrowserManager(config: AppConfig): BrowserManager {
   let browser: Browser | undefined;
   const contexts = new Map<string, BrowserContext>();
+  const sharedPages = new Map<string, Page>();
+  const navigationApiCache = new Map<string, ApiJsonResponse[]>();
+  let ensureQueue = Promise.resolve();
+  let pageQueue = Promise.resolve();
   let apiContext: Promise<APIRequestContext> | undefined;
   const getApiContext = (): Promise<APIRequestContext> => apiContext ||= request.newContext();
   const figmaApi = createFigmaApiClient(config, getApiContext);
@@ -106,11 +118,22 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
   const ensure = async (rawUrl?: string): Promise<void> => {
     if (rawUrl && detectProvider(rawUrl) === "figma" && figmaApi.available()) return;
     const storageStatePath = storageStateFor(rawUrl);
-    if (contexts.has(storageStatePath)) return;
     if (!existsSync(storageStatePath)) {
       throw new McpError("AUTH_REQUIRED", "没有找到设计平台登录态。", "先运行 npm run auth 完成浏览器登录并保存对应平台会话。");
     }
+    const previous = ensureQueue;
+    let release!: () => void;
+    ensureQueue = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
     try {
+      if (browser && !browser.isConnected()) {
+        await Promise.all([...contexts.values()].map((context) => context.close().catch(() => undefined)));
+        contexts.clear();
+        sharedPages.clear();
+        navigationApiCache.clear();
+        browser = undefined;
+      }
+      if (contexts.has(storageStatePath)) return;
       const executablePath = config.browserExecutablePath || chromium.executablePath();
       const launchOptions: Parameters<typeof chromium.launch>[0] = { headless: config.headless };
       if (executablePath && existsSync(executablePath)) launchOptions.executablePath = executablePath;
@@ -123,21 +146,35 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
       await browser?.close().catch(() => undefined);
       browser = undefined;
       contexts.clear();
+      sharedPages.clear();
+      navigationApiCache.clear();
       throw new McpError("BROWSER_UNAVAILABLE", "无法启动 Chromium 浏览器。", "运行 npx playwright install chromium 后重试。", error instanceof Error ? error.message : undefined);
-    }
+    } finally { release(); }
   };
 
-  const openPage = async (rawUrl: string, options?: { viewport?: { width: number; height: number } }): Promise<LoadedPage> => {
+  const openPage = async (rawUrl: string, options?: BrowserPageOptions): Promise<LoadedPage> => {
     const provider = detectProvider(rawUrl);
     if (!provider) throw new McpError("INVALID_URL", "页面 URL 不属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 的 HTTPS 页面链接。");
     const url = normalizeProviderUrl(provider, rawUrl).toString();
     if (provider === "figma" && figmaApi.available()) return figmaApi.openPage(url, options?.viewport);
-    await ensure(url);
-    const page = await contexts.get(storageStateFor(url))!.newPage();
-    if (options?.viewport) await page.setViewportSize(options.viewport);
+    const storageStatePath = storageStateFor(url);
+    const previous = pageQueue;
+    let release!: () => void;
+    pageQueue = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    let page: Page;
+    try {
+      await ensure(url);
+      page = sharedPages.get(storageStatePath)!;
+      if (!page || page.isClosed()) {
+        page = await contexts.get(storageStatePath)!.newPage();
+        sharedPages.set(storageStatePath, page);
+      }
+      await page.setViewportSize(options?.viewport || config.viewport);
+    } catch (error) { release(); throw error; }
     const responseRecords: AssetResponseRecord[] = [];
     const navigationResponsePromises: Promise<ApiJsonResponse | undefined>[] = [];
-    page.on("response", (response) => {
+    const onResponse = (response: Response) => {
       const record = responseRecord(response);
       if (record.status >= 200 && record.status < 400) responseRecords.push(record);
       if (record.status >= 200 && record.status < 300 && isProviderNavigationApi(record.url) && record.contentType?.toLowerCase().includes("json")) {
@@ -149,12 +186,13 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
           }
         })());
       }
-    });
+    };
+    page.on("response", onResponse);
     // Navigation JSON can arrive after the editor shell. Wait for the actual
     // page-tree response instead of sampling an incomplete list after 2 seconds.
     const needsNavigation = provider === "lanhu" ? new URL(url).hash.includes("/item/")
       : provider === "mockplus" && /\/app\/[^/]+\/design/.test(new URL(url).pathname);
-    const navigationReady = !needsNavigation ? Promise.resolve() : page.waitForResponse((response) => {
+    const navigationReady = options?.waitForProjectNavigation === false || !needsNavigation ? Promise.resolve() : page.waitForResponse((response) => {
       const path = new URL(response.url()).pathname;
       return response.status() === 200 && (provider === "lanhu"
         ? path === "/api/project/images"
@@ -167,7 +205,12 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
       }
       await page.waitForLoadState("networkidle", { timeout: Math.min(2_000, config.timeoutMs) }).catch(() => undefined);
       await navigationReady;
-      const apiResponses = (await Promise.all(navigationResponsePromises)).filter((item): item is ApiJsonResponse => item !== undefined);
+      const capturedApiResponses = (await Promise.all(navigationResponsePromises)).filter((item): item is ApiJsonResponse => item !== undefined);
+      const navigationCacheKey = `${storageStatePath}:${provider}:${url}`;
+      if (capturedApiResponses.length > 0) navigationApiCache.set(navigationCacheKey, capturedApiResponses);
+      const apiResponses = capturedApiResponses.length > 0
+        ? capturedApiResponses
+        : navigationApiCache.get(navigationCacheKey) || [];
       if (provider === "figma") {
         const fileKey = figmaFileKey(url);
         if (fileKey) {
@@ -183,15 +226,26 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
         }
       }
       const data = await readPageData(page, config, responseRecords, apiResponses);
+      let released = false;
       return {
         ...data,
+        listElements: (limit, offset) => listElements(page, config.timeoutMs, limit, offset),
+        inspectElement: (input) => inspectElement(page, input, config.timeoutMs),
         screenshot: (fullPage) => page.screenshot({ type: "png", fullPage }),
-        close: () => page.close(),
+        close: async () => {
+          if (released) return;
+          released = true;
+          page.off("response", onResponse);
+          release();
+        },
       };
     } catch (error) {
+      page.off("response", onResponse);
       await page.close().catch(() => undefined);
+      if (sharedPages.get(storageStatePath) === page) sharedPages.delete(storageStatePath);
+      release();
       if (error instanceof McpError) throw error;
-      throw new McpError("PAGE_LOAD_FAILED", "蓝湖页面加载失败。", "确认 URL、网络和登录态后重试。", error instanceof Error ? error.message : undefined);
+      throw new McpError("PAGE_LOAD_FAILED", "设计平台页面加载失败。", "确认 URL、网络和登录态后重试。", error instanceof Error ? error.message : undefined);
     }
   };
 
@@ -227,6 +281,8 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
   const close = async (): Promise<void> => {
     await Promise.all([...contexts.values()].map((item) => item.close().catch(() => undefined)));
     contexts.clear();
+    sharedPages.clear();
+    navigationApiCache.clear();
     await browser?.close().catch(() => undefined);
     browser = undefined;
     if (apiContext) await (await apiContext).dispose();

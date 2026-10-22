@@ -10,7 +10,12 @@ export type ErrorCode =
   | "BROWSER_UNAVAILABLE"
   | "SIDEBAR_UNAVAILABLE"
   | "PAGE_NOT_FOUND"
+  | "ELEMENT_INVALID"
+  | "ELEMENT_NOT_FOUND"
+  | "ELEMENT_UNAVAILABLE"
+  | "CLIPBOARD_FAILED"
   | "FLOW_INVALID"
+  | "FLOW_CONFLICT"
   | "FLOW_WRITE_FAILED"
   | "PROVIDER_UNAVAILABLE"
   | "PROVIDER_MISMATCH";
@@ -44,6 +49,6 @@ export function errorToJson(error: unknown): Record<string, string> {
   return {
     code: "PAGE_LOAD_FAILED",
     message: error instanceof Error ? error.message : "未知错误",
-    recovery: "检查蓝湖链接和浏览器状态后重试。",
+    recovery: "检查设计平台链接和浏览器状态后重试。",
   };
 }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { McpError } from "./errors.js";
 import { assertInsideDirectory } from "./security.js";
@@ -21,6 +21,8 @@ export interface FlowNode {
   pageUrl: string;
   thumbnailUrl?: string;
   groupPath: string[];
+  description?: string;
+  position?: { x: number; y: number };
 }
 
 export interface FlowEdge {
@@ -43,6 +45,7 @@ export interface FlowDocument {
   updatedAt: string;
   nodes: FlowNode[];
   edges: FlowEdge[];
+  description?: string;
 }
 
 export interface FlowEdgeOptions {
@@ -89,6 +92,7 @@ function parseFlow(value: unknown, projectId: string): FlowDocument {
     throw new McpError("FLOW_INVALID", "本地流程文件版本或字段无效。", "修复或移走该流程文件后重试。");
   }
   const projectRecord = project as Record<string, unknown>;
+  if (record.description !== undefined && typeof record.description !== "string") throw new McpError("FLOW_INVALID", "模块开发说明必须是文字。", "检查本地流程文件。");
   if (projectRecord.id !== projectId || typeof projectRecord.id !== "string") {
     throw new McpError("FLOW_INVALID", "本地流程文件项目 ID 不匹配。", "修复或移走该流程文件后重试。");
   }
@@ -98,6 +102,11 @@ function parseFlow(value: unknown, projectId: string): FlowDocument {
     const item = node as Record<string, unknown>;
     if (typeof item.pageId !== "string" || typeof item.name !== "string" || !validPageUrl(item.pageUrl) || !Array.isArray(item.groupPath) || item.groupPath.some((part) => typeof part !== "string")) {
       throw new McpError("FLOW_INVALID", "本地流程节点字段无效。", "修复或移走该流程文件后重试。");
+    }
+    if (item.description !== undefined && typeof item.description !== "string") throw new McpError("FLOW_INVALID", "页面说明必须是文字。", "检查流程文件。");
+    if (item.position !== undefined) {
+      const position = item.position as Record<string, unknown>;
+      if (!position || typeof position.x !== "number" || !Number.isFinite(position.x) || typeof position.y !== "number" || !Number.isFinite(position.y)) throw new McpError("FLOW_INVALID", "页面位置无效。", "检查流程文件。");
     }
   }
   for (const edge of edges) {
@@ -133,24 +142,58 @@ export async function readFlow(flowDir: string, projectId: string, provider: Des
     }
   } catch (error) {
     if (error instanceof McpError) throw error;
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return createEmptyFlow({ id: projectId }, "");
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return createEmptyFlow({ id: projectId, provider }, "");
     throw new McpError("FLOW_INVALID", "读取本地流程文件失败。", "检查流程目录权限后重试。", error instanceof Error ? error.message : undefined);
   }
 }
 
-export async function writeFlow(flowDir: string, flow: FlowDocument): Promise<string> {
+export async function readFlowSnapshot(flowDir: string, projectId: string, provider: DesignProviderId = "lanhu"): Promise<{ flow: FlowDocument; revision: string | null }> {
+  try {
+    const bytes = await readFile(flowFilePath(flowDir, projectId, provider));
+    let value: unknown;
+    try { value = JSON.parse(bytes.toString("utf8")); }
+    catch { throw new McpError("FLOW_INVALID", "本地流程文件无法解析。", "修复该文件后重试。"); }
+    return { flow: parseFlow(value, projectId), revision: createHash("sha256").update(bytes).digest("hex") };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { flow: createEmptyFlow({ id: projectId, provider }, ""), revision: null };
+    throw error;
+  }
+}
+
+export async function writeFlowSnapshot(flowDir: string, flow: FlowDocument, expectedRevision?: string | null): Promise<{ path: string; flow: FlowDocument; revision: string }> {
   const path = flowFilePath(flowDir, flow.project.id, flow.project.provider || "lanhu");
   const stem = basename(path, ".json");
   const temporaryPath = assertInsideDirectory(join(flowDir, `.${stem}.${randomUUID()}.tmp`), flowDir);
   const document: FlowDocument = { ...flow, updatedAt: new Date().toISOString() };
+  const bytes = `${JSON.stringify(document, null, 2)}\n`;
+  let lock: Awaited<ReturnType<typeof open>> | undefined;
   try {
     await mkdir(flowDir, { recursive: true });
-    await writeFile(temporaryPath, `${JSON.stringify(document, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    try { lock = await open(`${path}.lock`, "wx"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new McpError("FLOW_CONFLICT", "另一个操作正在保存此流程。", "稍后重新加载流程再保存。");
+      throw error;
+    }
+    if (expectedRevision !== undefined && (await readFlowSnapshot(flowDir, flow.project.id, flow.project.provider || "lanhu")).revision !== expectedRevision) {
+      throw new McpError("FLOW_CONFLICT", "流程已被其他窗口或工具修改，未覆盖已有文件。", "重新加载流程后再保存。");
+    }
+    await writeFile(temporaryPath, bytes, { encoding: "utf8", flag: "wx" });
     await rename(temporaryPath, path);
   } catch (error) {
+    if (error instanceof McpError) throw error;
     throw new McpError("FLOW_WRITE_FAILED", "本地流程文件写入失败。", "检查流程目录权限和磁盘空间后重试。", error instanceof Error ? error.message : undefined);
+  } finally {
+    await unlink(temporaryPath).catch(() => undefined);
+    if (lock) {
+      await lock.close();
+      await unlink(`${path}.lock`);
+    }
   }
-  return path;
+  return { path, flow: document, revision: createHash("sha256").update(bytes).digest("hex") };
+}
+
+export async function writeFlow(flowDir: string, flow: FlowDocument, expectedRevision?: string | null): Promise<string> {
+  return (await writeFlowSnapshot(flowDir, flow, expectedRevision)).path;
 }
 
 function pageIdentity(page: SidebarPage | DesignPage, flow: FlowDocument): { provider: DesignProviderId; projectId: string } {
@@ -181,7 +224,7 @@ export function upsertFlowConnection(flow: FlowDocument, fromPage: SidebarPage |
     const index = nodes.findIndex((node) => node.pageId === page.id && node.provider === identity.provider && node.projectId === identity.projectId);
     const node = nodeFromPage(page, identity);
     if (index < 0) nodes.push(node);
-    else nodes[index] = node;
+    else nodes[index] = { ...nodes[index], ...node };
   }
   const label = optionalText(options.label);
   const description = optionalText(options.description);

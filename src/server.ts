@@ -2,20 +2,22 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { createBrowserManager, type BrowserManager, type LoadedPage } from "./browser.js";
+import { createBrowserManager, type BrowserManager, type BrowserPageOptions, type LoadedPage } from "./browser.js";
 import { loadConfig, type AppConfig } from "./config.js";
 import { downloadAsset } from "./downloads.js";
 import { imageMatchesMime } from "./image-content.js";
 import { errorToJson, McpError } from "./errors.js";
 import { extractAssets, extractJsonAssetUrls, filterAssets } from "./assets.js";
 import { readPageDom } from "./page-reader.js";
+import { copyableFields } from "./element-inspector.js";
 import { extractSidebar } from "./sidebar.js";
 import { buildFlowContext } from "./flow-context.js";
-import { readFlow, upsertFlowConnection, writeFlow, type FlowDocument } from "./flow-store.js";
+import { readFlow, readFlowSnapshot, upsertFlowConnection, writeFlow, type FlowDocument } from "./flow-store.js";
 import { assertTrustedPageUrl } from "./security.js";
 import type { AssetKind, PageSummary, SidebarPage, SidebarSummary } from "./types.js";
 import { assertProviderUrl, detectProvider, getProvider } from "./providers/registry.js";
 import type { DesignPage, DesignProviderId, DesignSidebar } from "./providers/types.js";
+import { verifyExtractedThumbnails } from "./flow-images.js";
 
 export interface ServerDependencies {
   manager?: BrowserManager;
@@ -168,7 +170,7 @@ async function withPage<T>(
   manager: BrowserManager,
   url: string,
   action: (page: LoadedPage) => Promise<T>,
-  options?: { viewport?: { width: number; height: number } },
+  options?: BrowserPageOptions,
 ): Promise<T> {
   const page = await manager.openPage(url, options);
   try {
@@ -318,6 +320,55 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
   const manager = deps.manager || createBrowserManager(config);
   const server = new McpServer({ name: "lanhu-mcp", version: "0.1.0" });
 
+  let editor: import("./flow-editor.js").FlowEditor | undefined;
+  let startingEditor: Promise<import("./flow-editor.js").FlowEditor> | undefined;
+  const closeServer = server.close.bind(server);
+  server.close = async () => {
+    if (startingEditor) await startingEditor.catch(() => undefined);
+    await editor?.close();
+    await closeServer();
+  };
+
+  server.registerTool("lanhu_open_flow_editor", {
+    title: "打开蓝湖交互式流程编辑器",
+    description: "启动本机缩略图画布：选择真实蓝湖页面、拖拽画线、编辑模块/页面/跳转说明并保存为 AI 可读的本地流程。",
+    inputSchema: { projectUrl: pageUrlSchema.optional() },
+  }, async ({ projectUrl }) => safely(async () => {
+    if (!editor) {
+      startingEditor ||= import("./flow-editor.js").then(({ startFlowEditor }) => startFlowEditor({ manager, config }));
+      try { editor = await startingEditor; } finally { startingEditor = undefined; }
+    }
+    const url = new URL(editor.url);
+    if (projectUrl) url.searchParams.set("projectUrl", projectUrl);
+    return { content: [textContent({ url: url.toString(), instructions: "打开网址后，选择左侧缩略图加入画布。从页面右侧连接点拖到另一页面，或切换连线模式点击起点和终点。右侧可填写模块需求、页面说明、连线条件，点击保存后 AI 可读取。" })] };
+  }));
+
+  server.registerTool("lanhu_list_elements", {
+    title: "列出蓝湖标注图层",
+    description: "从具体蓝湖设计标注页列出图层 ID、浏览器视口坐标和可见范围，供元素检查工具选择。",
+    inputSchema: {
+      url: pageUrlSchema,
+      limit: z.number().int().min(1).max(1_000).default(200),
+      offset: z.number().int().min(0).default(0),
+    },
+  }, async ({ url, limit, offset }) => safely(async () => withPage(manager, url, async (page) => ({
+    content: [textContent(await page.listElements(limit, offset))],
+  }), { waitForProjectNavigation: false })));
+
+  server.registerTool("lanhu_inspect_element", {
+    title: "读取蓝湖元素标注样式",
+    description: "点击指定图层 ID 或浏览器视口坐标，切换 Web/px 并读取右侧真实标注：位置、尺寸、字体、字重、字号、行高、字距、颜色和原文。可逐字段点击复制并核对，缺失字段不推测。禁止截图识别替代。",
+    inputSchema: {
+      url: pageUrlSchema,
+      layerId: z.string().regex(/^[\w:.-]{1,200}$/).optional().describe("当前设计版本的图层 ID；与 point 二选一"),
+      point: z.object({ x: z.number().finite().nonnegative(), y: z.number().finite().nonnegative() }).optional().describe("浏览器视口 CSS 像素坐标，不是设计稿逻辑坐标"),
+      copyFields: z.array(z.enum(copyableFields)).max(copyableFields.length).default([]).describe("额外点击右侧字段并核对复制值；结束后恢复浏览器剪贴板"),
+    },
+  }, async ({ url, layerId, point, copyFields }) => safely(async () => {
+    if (Boolean(layerId) === Boolean(point)) throw new McpError("ELEMENT_INVALID", "必须且只能提供 layerId 或 point 其中一个。", "先调用 lanhu_list_elements 获取图层 ID，或传入视口坐标。");
+    return withPage(manager, url, async (page) => ({ content: [textContent(await page.inspectElement({ layerId, point, copyFields }))] }), { waitForProjectNavigation: false });
+  }));
+
   server.registerTool("lanhu_read_page", {
     title: "读取蓝湖页面",
     description: "读取蓝湖页面的标题、文本、链接、尺寸和资源摘要。",
@@ -437,7 +488,10 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     if (!hasProjectResponse || !sidebar.project.id) {
       throw new McpError("SIDEBAR_UNAVAILABLE", "蓝湖项目导航接口没有返回可解析数据。", "确认页面 URL、项目权限和登录态后重试，或先重新登录蓝湖。");
     }
-    return { content: [textContent(sidebar)] };
+    const thumbnailChecks = includeThumbnails !== false
+      ? await verifyExtractedThumbnails(manager, sidebar.pages, sidebar.sourceUrl, config.maxDownloadBytes)
+      : undefined;
+    return { content: [textContent({ ...sidebar, ...(thumbnailChecks ? { thumbnailChecks } : {}) })] };
   })));
 
   server.registerTool("lanhu_connect_pages", {
@@ -456,13 +510,14 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const sidebar = sidebarForPage(page);
     const fromPage = pageOrThrow(sidebar, fromPageId);
     const toPage = pageOrThrow(sidebar, toPageId);
-    const base = await readFlow(config.flowDir, sidebar.project.id);
-    const flow = { ...base, project: sidebar.project, sourceUrl: sidebar.sourceUrl };
+    const { flow: base, revision } = await readFlowSnapshot(config.flowDir, sidebar.project.id, "lanhu");
+    const flow = refreshFlow(base, sidebar, sidebar.sourceUrl);
     const updated = upsertFlowConnection(flow, fromPage, toPage, { label, description, condition, replace });
     const edge = updated.edges.find((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label?.trim() || ""));
-    const thumbnails = await flowThumbnailContent(manager, [fromPage, toPage], sidebar.sourceUrl, config.maxDownloadBytes);
-    const path = await writeFlow(config.flowDir, updated);
-    return flowVisualContent({ path, edge, nodes: updated.nodes, warnings: [...sidebar.warnings, ...thumbnails.warnings] }, [fromPage, toPage], edge ? [edge] : [], thumbnails);
+    const visualPages = updated.nodes.map((node) => ({ id: node.pageId, name: node.name, pageUrl: node.pageUrl, thumbnailUrl: node.thumbnailUrl }));
+    const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl, config.maxDownloadBytes);
+    const path = await writeFlow(config.flowDir, updated, revision);
+    return flowVisualContent({ path, edge, nodes: updated.nodes, warnings: [...sidebar.warnings, ...thumbnails.warnings] }, visualPages, updated.edges, thumbnails);
   })));
 
   server.registerTool("lanhu_get_flow", {
@@ -479,9 +534,10 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const sidebar = sidebarForPage(page);
         const flow = refreshFlow(await readFlow(config.flowDir, sidebar.project.id), sidebar, sidebar.sourceUrl);
         const context = buildFlowContext(flow, sidebar, pageIds);
+        const thumbnailChecks = await verifyExtractedThumbnails(manager, context.pages, sidebar.sourceUrl, config.maxDownloadBytes);
         const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
         const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl, config.maxDownloadBytes);
-        return flowVisualContent({ ...flow, pages: context.pages, groups: context.groups, edges: context.edges, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
+        return flowVisualContent({ ...flow, pages: context.pages, groups: context.groups, edges: context.edges, thumbnailChecks, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
     const projectId = projectIdFromUrl(projectUrl);
@@ -506,9 +562,10 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const sidebar = sidebarForPage(page);
         const flow = refreshFlow(await readFlow(config.flowDir, sidebar.project.id), sidebar, sidebar.sourceUrl);
         const context = buildFlowContext(flow, sidebar, pageIds);
+        const thumbnailChecks = await verifyExtractedThumbnails(manager, context.pages, sidebar.sourceUrl, config.maxDownloadBytes);
         const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
         const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl, config.maxDownloadBytes);
-        return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
+        return flowVisualContent({ ...context, thumbnailChecks, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
     const projectId = projectIdFromUrl(projectUrl);
@@ -531,7 +588,10 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
   }, async ({ url, provider, includeThumbnails, includeEmptyGroups }) => safely(async () => withPage(manager, url, async (page) => {
     const resolved = resolveProvider(url, provider);
     const sidebar = designSidebarForPage(page, url, resolved, { includeThumbnails, includeEmptyGroups });
-    return { content: [textContent(sidebar)] };
+    const thumbnailChecks = includeThumbnails !== false
+      ? await verifyExtractedThumbnails(manager, sidebar.pages, sidebar.sourceUrl, config.maxDownloadBytes)
+      : undefined;
+    return { content: [textContent({ ...sidebar, ...(thumbnailChecks ? { thumbnailChecks } : {}) })] };
   })));
 
   server.registerTool("design_read_page", {
@@ -614,13 +674,14 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const sidebar = designSidebarForPage(page, projectUrl, resolved);
     const fromPage = designPageOrThrow(sidebar, fromPageId);
     const toPage = designPageOrThrow(sidebar, toPageId);
-    const base = await readFlow(config.flowDir, sidebar.project.id, resolved);
+    const { flow: base, revision } = await readFlowSnapshot(config.flowDir, sidebar.project.id, resolved);
     const flow = { ...base, project: { id: sidebar.project.id, provider: resolved, name: sidebar.project.name, teamId: sidebar.project.teamId }, sourceUrl: sidebar.sourceUrl };
     const updated = upsertFlowConnection(flow, fromPage, toPage, { label, description, condition, replace });
     const edge = updated.edges.find((item) => item.fromPageId === fromPage.id && item.toPageId === toPage.id && (item.label || "") === (label?.trim() || ""));
-    const thumbnails = await flowThumbnailContent(manager, [fromPage, toPage], sidebar.sourceUrl, config.maxDownloadBytes);
-    const path = await writeFlow(config.flowDir, updated);
-    return flowVisualContent({ provider: resolved, path, edge, nodes: updated.nodes, warnings: [...sidebar.warnings, ...thumbnails.warnings] }, [fromPage, toPage], edge ? [edge] : [], thumbnails);
+    const visualPages = updated.nodes.map((node) => ({ id: node.pageId, name: node.name, pageUrl: node.pageUrl, thumbnailUrl: node.thumbnailUrl }));
+    const thumbnails = await flowThumbnailContent(manager, visualPages, sidebar.sourceUrl, config.maxDownloadBytes);
+    const path = await writeFlow(config.flowDir, updated, revision);
+    return flowVisualContent({ provider: resolved, path, edge, nodes: updated.nodes, warnings: [...sidebar.warnings, ...thumbnails.warnings] }, visualPages, updated.edges, thumbnails);
   })));
 
   server.registerTool("design_get_flow", {
@@ -634,9 +695,10 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const designSidebar = designSidebarForPage(page, projectUrl, resolved);
         const flow = await readFlow(config.flowDir, designSidebar.project.id, resolved);
         const context = buildFlowContext(flow, legacySidebar(designSidebar), pageIds);
+        const thumbnailChecks = await verifyExtractedThumbnails(manager, context.pages, designSidebar.sourceUrl, config.maxDownloadBytes);
         const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
         const thumbnails = await flowThumbnailContent(manager, visualPages, designSidebar.sourceUrl, config.maxDownloadBytes);
-        return flowVisualContent({ ...flow, provider: resolved, pages: context.pages, groups: context.groups, edges: context.edges, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
+        return flowVisualContent({ ...flow, provider: resolved, pages: context.pages, groups: context.groups, edges: context.edges, thumbnailChecks, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
     const projectId = designProjectIdFromUrl(projectUrl, resolved);
@@ -658,9 +720,10 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
         const designSidebar = designSidebarForPage(page, projectUrl, resolved);
         const flow = await readFlow(config.flowDir, designSidebar.project.id, resolved);
         const context = buildFlowContext(flow, legacySidebar(designSidebar), pageIds);
+        const thumbnailChecks = await verifyExtractedThumbnails(manager, context.pages, designSidebar.sourceUrl, config.maxDownloadBytes);
         const visualPages = context.pages.filter((item) => flow.nodes.some((node) => node.pageId === item.id));
         const thumbnails = await flowThumbnailContent(manager, visualPages, designSidebar.sourceUrl, config.maxDownloadBytes);
-        return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
+        return flowVisualContent({ ...context, thumbnailChecks, warnings: [...context.warnings, ...thumbnails.warnings] }, visualPages, context.edges, thumbnails);
       });
     }
     const projectId = designProjectIdFromUrl(projectUrl, resolved);

@@ -77,6 +77,8 @@ export function createFigmaApiClient(config: AppConfig, getContext: () => Promis
     const page: LoadedPage = {
       url, title: file.name || fileKey, html: "", text: "", links: [], viewport,
       performanceUrls: [], responses: [], apiResponses,
+      listElements: async () => { throw new McpError("ELEMENT_UNAVAILABLE", "元素标注检查仅支持蓝湖 Web/px 面板。", "请在蓝湖页面调用元素标注工具。"); },
+      inspectElement: async () => { throw new McpError("ELEMENT_UNAVAILABLE", "元素标注检查仅支持蓝湖 Web/px 面板。", "请在蓝湖页面调用元素标注工具。"); },
       screenshot: async () => { throw new McpError("PROVIDER_UNAVAILABLE", "Figma 官方 API 模式不提供浏览器截图。", "使用 design_list_pages 的节点导出图片和 design_download_asset；不会把导出图片伪称为截图。"); },
       close: async () => undefined,
     };

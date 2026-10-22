@@ -8,3 +8,5 @@ downloads/
 .env
 test-fixtures/tmp/
 .vite/
+output/playwright/
+.playwright-cli/
