@@ -13,8 +13,8 @@ const file = { name: "Actual file", document: { children: [
   { id: "0:1", name: "Page 1", type: "CANVAS", children: [{ id: "1:2", name: "Home", type: "FRAME" }] },
 ] } };
 
-function response(json: unknown, status = 200) {
-  return { status: () => status, headers: () => ({ "retry-after": "20" }), json: async () => json, dispose: vi.fn(async () => undefined) };
+function response(json: unknown, status = 200, headers: Record<string, string> = { "retry-after": "20" }) {
+  return { status: () => status, headers: () => headers, json: async () => json, dispose: vi.fn(async () => undefined) };
 }
 
 function transport(options: { selected?: unknown; exports?: unknown; status?: number } = {}) {
@@ -40,6 +40,8 @@ describe("Figma official API", () => {
     expect(sidebar.pages.find((item) => item.id === "12:34")).toMatchObject({ selected: true, thumbnailUrl: assetUrl });
     await api.openPage(url);
     expect(context.get).toHaveBeenCalledTimes(3);
+    const fileRequest = (context.get.mock.calls as any[]).find(([rawUrl]) => new URL(rawUrl).pathname === "/v1/files/test-file");
+    expect(new URL(fileRequest[0]).searchParams.get("depth")).toBe("2");
     for (const [rawUrl, options] of context.get.mock.calls as any) {
       expect(new URL(rawUrl).origin).toBe("https://api.figma.com");
       expect(options.maxRedirects).toBe(0);
@@ -59,7 +61,7 @@ describe("Figma official API", () => {
 
   it("reuses a selected node already present in the file instead of consuming another nodes request", async () => {
     const actualFile = { name: "File", document: { children: [{ id: "0:1", name: "Page", type: "CANVAS", children: [
-      { id: "1:2", type: "FRAME", children: [{ id: "12:34", name: "Nested selected", type: "INSTANCE" }] },
+      { id: "1:2", type: "FRAME", children: [{ id: "12:34", name: "Nested selected", type: "INSTANCE", children: [] }] },
     ] }] } };
     const context = transport();
     const original = context.get.getMockImplementation()!;
@@ -69,6 +71,21 @@ describe("Figma official API", () => {
     expect(extractFigmaSidebar({ page }).pages.find((item) => item.id === "12:34")).toMatchObject({ selected: true, thumbnailUrl: assetUrl });
     expect(context.get).toHaveBeenCalledTimes(2);
     expect(context.get.mock.calls.some(([rawUrl]) => new URL(rawUrl).pathname.endsWith("/nodes"))).toBe(false);
+  });
+
+  it("fetches the selected node tree when the shallow file response has no children", async () => {
+    const shallowFile = { name: "File", document: { children: [{ id: "0:1", name: "Page", type: "CANVAS", children: [
+      { id: "12:34", name: "Home", type: "FRAME" },
+    ] }] } };
+    const context = transport({ selected: { nodes: { "12:34": { document: { id: "12:34", name: "Home", type: "FRAME", children: [
+      { id: "12:35", name: "Title", type: "TEXT", style: { fontFamily: "Inter", fontSize: 24 } },
+    ] } } } } });
+    const original = context.get.getMockImplementation()!;
+    context.get.mockImplementation(async (rawUrl) => new URL(rawUrl).pathname === "/v1/files/test-file" ? response(shallowFile) : original(rawUrl));
+    const api = createFigmaApiClient(config(), async () => context as any);
+    const page = await api.openPage(url);
+    expect(context.get.mock.calls.some(([rawUrl]) => new URL(rawUrl).pathname.endsWith("/nodes"))).toBe(true);
+    expect(page.text).toContain("Inter");
   });
 
   it("keeps a null export missing, rather than using another node's image", async () => {
@@ -89,6 +106,41 @@ describe("Figma official API", () => {
       }
     }
     expect(context.get).toHaveBeenCalledTimes(status === 429 ? 1 : 2);
+  });
+
+  it("honors HTTP-date Retry-After values instead of reducing them to one minute", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-10-27T07:00:00.000Z"));
+      const retryAt = new Date(Date.now() + 5_000).toUTCString();
+      let first = true;
+      const context = { get: vi.fn(async (rawUrl: string) => {
+        const parsed = new URL(rawUrl);
+        if (first) { first = false; return response({}, 429, { "retry-after": retryAt }); }
+        if (parsed.pathname.startsWith("/v1/images/")) return response({ images: { "1:2": assetUrl } });
+        if (parsed.pathname.endsWith("/nodes")) return response({ nodes: { "12:34": { document: { id: "12:34", type: "INSTANCE" } } } });
+        return response(file, 200, {});
+      }), dispose: vi.fn(async () => undefined) };
+      const api = createFigmaApiClient(config(), async () => context as any);
+      await expect(api.openPage(url)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+      vi.advanceTimersByTime(4_000);
+      await expect(api.openPage(url)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+      expect(context.get).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(2_000);
+      await api.openPage(url);
+      expect(context.get.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("allows an immediate retry when Retry-After is zero", async () => {
+    let calls = 0;
+    const context = { get: vi.fn(async () => { calls++; return response({}, 429, { "retry-after": "0" }); }), dispose: vi.fn(async () => undefined) };
+    const api = createFigmaApiClient(config(), async () => context as any);
+    await expect(api.openPage(url)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    await expect(api.openPage(url)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(calls).toBe(2);
   });
 
   it("does not launch a browser or send the API token to asset CDN requests", async () => {

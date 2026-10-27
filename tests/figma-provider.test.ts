@@ -47,4 +47,17 @@ describe("Figma provider", () => {
     expect(result.project.name).toBe("咖啡卷");
     expect(result.warnings.join(" ")).toContain("结构化");
   });
+
+  it("does not expose frames nested inside a sidebar group as separate pages", () => {
+    const result = extractFigmaSidebar({ page: page([{ json: { document: { children: [
+      { id: "0:1", name: "Page 1", type: "CANVAS", children: [
+        { id: "1:2", name: "Home", type: "FRAME" },
+        { id: "2:3", name: "Components", type: "GROUP", children: [
+          { id: "2:4", name: "Button component", type: "FRAME" },
+        ] },
+      ] },
+    ] } } }]) });
+    expect(result.pages.map((item) => item.id)).toEqual(["1:2"]);
+    expect(result.groups[0].children[0].pageIds).toEqual([]);
+  });
 });

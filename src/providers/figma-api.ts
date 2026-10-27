@@ -8,6 +8,14 @@ import { extractFigmaSidebar, figmaRoute, findFigmaNode } from "./figma.js";
 
 const API_ORIGIN = "https://api.figma.com";
 const CACHE_MS = 5 * 60_000;
+const DEFAULT_RETRY_AFTER_MS = 60_000;
+
+function retryAfterMilliseconds(value: string | undefined, now = Date.now()): number {
+  if (!value) return DEFAULT_RETRY_AFTER_MS;
+  if (/^\d+$/.test(value)) return Number(value) * 1_000;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - now) : DEFAULT_RETRY_AFTER_MS;
+}
 
 export function createFigmaApiClient(config: AppConfig, getContext: () => Promise<APIRequestContext>) {
   const cache = new Map<string, { expires: number; value: Promise<ApiJsonResponse> }>();
@@ -45,7 +53,7 @@ export function createFigmaApiClient(config: AppConfig, getContext: () => Promis
           const retry = response.headers()["retry-after"];
           const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : undefined;
           const error = new McpError("PROVIDER_UNAVAILABLE", "Figma API 请求达到速率限制。", `稍后重试。Retry-After: ${retry || "未提供"}${seconds ? ` 秒（约 ${(seconds / 3600).toFixed(1)} 小时）` : ""}；成功响应缓存 5 分钟。`, url.pathname);
-          rateLimit = { until: Date.now() + (seconds || 60) * 1000, error };
+          rateLimit = { until: Date.now() + retryAfterMilliseconds(retry), error };
           throw error;
         }
         if (status === 404) throw new McpError("PAGE_NOT_FOUND", "Figma 文件或节点不存在，或当前账号不可访问。", "检查文件链接与账号权限。");
@@ -63,11 +71,18 @@ export function createFigmaApiClient(config: AppConfig, getContext: () => Promis
   const openPage = async (url: string, viewport = config.viewport): Promise<LoadedPage> => {
     const { fileKey, nodeId } = figmaRoute(url);
     if (!fileKey || !/^[a-zA-Z0-9_-]+$/.test(fileKey) || (nodeId && !/^\d+:\d+$/.test(nodeId))) throw new McpError("INVALID_URL", "Figma 文件链接或 node-id 格式无效。", "请使用 /design/<file-key> 或 /file/<file-key> 链接。");
-    const apiResponses = [await get(`/v1/files/${encodeURIComponent(fileKey)}?depth=3`)];
+    // Two levels contain the document's Canvas nodes and their direct
+    // artboards. Nested components are intentionally fetched only when the
+    // URL explicitly selects one, which keeps the common sidebar request
+    // small and prevents internal layers becoming pages.
+    const apiResponses = [await get(`/v1/files/${encodeURIComponent(fileKey)}?depth=2`)];
     const file = apiResponses[0].json as { name?: string; document?: unknown };
     if (!file.document) throw new McpError("SIDEBAR_UNAVAILABLE", "Figma API 未返回文件结构。", "检查文件读取权限后重试。");
     let selectedNode = nodeId ? findFigmaNode(file.document, nodeId) : undefined;
-    if (nodeId && !selectedNode) {
+    if (nodeId && (!selectedNode || !Array.isArray(selectedNode.children))) {
+      // A shallow file response is enough to build the sidebar, but it does
+      // not contain the selected artboard's text, fills, typography or child
+      // layout. Fetch that exact node tree on demand for accurate restoration.
       const selected = await get(`/v1/files/${encodeURIComponent(fileKey)}/nodes?ids=${encodeURIComponent(nodeId)}`);
       const nodes = (selected.json as { nodes?: Record<string, { document?: { id?: string } } | null> }).nodes;
       if (nodes?.[nodeId]?.document?.id !== nodeId) throw new McpError("PAGE_NOT_FOUND", "链接指定的 Figma 节点没有返回。", "确认节点仍存在；不会用其他节点替代。");

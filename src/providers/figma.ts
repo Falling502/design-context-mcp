@@ -74,16 +74,19 @@ export function extractFigmaSidebar(input: { page: LoadedPage; includeThumbnails
     if (!pages.has(page.id)) pages.set(page.id, { ...page, groupPath });
     if (group && !group.pageIds.includes(page.id)) group.pageIds.push(page.id);
   };
-  const walk = (node: RecordValue, path: string[], parent?: DesignGroup): void => {
+  const walk = (node: RecordValue, path: string[], parent?: DesignGroup, allowPage = false): void => {
     const type = text(node.type);
     if (type === "CANVAS" || type === "SECTION" || type === "GROUP") {
       const group: DesignGroup = { id: text(node.id) || "", name: text(node.name) || "", parentId: parent?.id || null, pageIds: [], children: [] };
       (parent ? parent.children : groups).push(group);
       for (const child of Array.isArray(node.children) ? node.children : []) {
-        walk(record(child) || {}, [...path, group.name], group);
+        // Frames inside a section/group are usually component collections or
+        // nested implementation detail. They are not left-sidebar screens.
+        walk(record(child) || {}, [...path, group.name], group, type === "CANVAS");
       }
-    } else if (["FRAME", "COMPONENT", "INSTANCE", "COMPONENT_SET"].includes(type || "")) {
-      // Nested component parts are not separate screens; explicit URL nodes are added below.
+    } else if (allowPage && ["FRAME", "COMPONENT", "INSTANCE", "COMPONENT_SET"].includes(type || "")) {
+      // Only direct Canvas children are selectable pages. Explicit URL nodes
+      // are added below even when they point at a nested node.
       add(node, path, parent);
     }
   };
@@ -95,7 +98,7 @@ export function extractFigmaSidebar(input: { page: LoadedPage; includeThumbnails
     fileThumbnailUrl ||= text(meta?.thumbnail_url) || text(meta?.thumbnailUrl);
     if (document && !documentFound) {
       documentFound = true;
-      for (const child of Array.isArray(document.children) ? document.children : []) walk(record(child) || {}, []);
+      for (const child of Array.isArray(document.children) ? document.children : []) walk(record(child) || {}, [], undefined, true);
       const selected = routeInfo.nodeId ? findFigmaNode(document, routeInfo.nodeId) : undefined;
       if (selected) add(selected, []);
     }

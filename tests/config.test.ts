@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.js";
@@ -48,5 +48,27 @@ describe("loadConfig", () => {
       else process.env.LANHU_TIMEOUT_MS = previousTimeout;
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("auto-selects existing platform-specific browser sessions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lanhu-mcp-platform-auth-"));
+    const authDir = join(root, ".auth");
+    await mkdir(authDir, { recursive: true });
+    await writeFile(join(authDir, "figma-storage-state.json"), "{}", "utf8");
+    await writeFile(join(authDir, "mockplus-storage-state.json"), "{}", "utf8");
+    try {
+      const config = loadConfig({ LANHU_PROJECT_ROOT: root });
+      expect(config.figmaStorageStatePath).toBe(join(root, ".auth", "figma-storage-state.json"));
+      expect(config.mockplusStorageStatePath).toBe(join(root, ".auth", "mockplus-storage-state.json"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("marks an explicitly configured platform session even when the file is missing", () => {
+    const config = loadConfig({ LANHU_PROJECT_ROOT: "D:/project", FIGMA_STORAGE_STATE: ".auth/missing-figma.json", MOCKPLUS_STORAGE_STATE: ".auth/missing-mockplus.json" });
+    expect(config.figmaStorageStateConfigured).toBe(true);
+    expect(config.mockplusStorageStateConfigured).toBe(true);
+    expect(config.figmaStorageStatePath).toContain("missing-figma.json");
   });
 });

@@ -6,9 +6,11 @@ export interface AppConfig {
   projectRoot: string;
   storageStatePath: string;
   figmaStorageStatePath?: string;
+  figmaStorageStateConfigured?: boolean;
   figmaAccessToken?: string;
   figmaAccessTokenFile?: string;
   mockplusStorageStatePath?: string;
+  mockplusStorageStateConfigured?: boolean;
   downloadDir: string;
   flowDir: string;
   browserExecutablePath?: string;
@@ -51,13 +53,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     }
   }
   const get = (key: string): string | undefined => env[key] ?? fileValues[key];
+  const storageStatePath = resolveFromRoot(projectRoot, get("LANHU_STORAGE_STATE"), ".auth/storage-state.json");
+  const figmaSpecificState = resolveFromRoot(projectRoot, get("FIGMA_STORAGE_STATE"), ".auth/figma-storage-state.json");
+  const mockplusSpecificState = resolveFromRoot(projectRoot, get("MOCKPLUS_STORAGE_STATE"), ".auth/mockplus-storage-state.json");
   return {
     projectRoot,
-    storageStatePath: resolveFromRoot(projectRoot, get("LANHU_STORAGE_STATE"), ".auth/storage-state.json"),
-    figmaStorageStatePath: resolveFromRoot(projectRoot, get("FIGMA_STORAGE_STATE"), get("LANHU_STORAGE_STATE") || ".auth/storage-state.json"),
+    storageStatePath,
+    // Prefer an existing platform-specific session automatically. An
+    // explicitly configured path remains authoritative even when missing so
+    // a typo produces AUTH_REQUIRED instead of silently using another account.
+    figmaStorageStatePath: get("FIGMA_STORAGE_STATE")
+      ? figmaSpecificState
+      : existsSync(figmaSpecificState) ? figmaSpecificState : storageStatePath,
+    figmaStorageStateConfigured: Boolean(get("FIGMA_STORAGE_STATE")),
     figmaAccessToken: get("FIGMA_ACCESS_TOKEN") || undefined,
     figmaAccessTokenFile: resolveFromRoot(projectRoot, get("FIGMA_ACCESS_TOKEN_FILE"), ".auth/figma-api-token"),
-    mockplusStorageStatePath: resolveFromRoot(projectRoot, get("MOCKPLUS_STORAGE_STATE"), get("LANHU_STORAGE_STATE") || ".auth/storage-state.json"),
+    mockplusStorageStatePath: get("MOCKPLUS_STORAGE_STATE")
+      ? mockplusSpecificState
+      : existsSync(mockplusSpecificState) ? mockplusSpecificState : storageStatePath,
+    mockplusStorageStateConfigured: Boolean(get("MOCKPLUS_STORAGE_STATE")),
     downloadDir: resolveFromRoot(projectRoot, get("LANHU_DOWNLOAD_DIR"), "downloads"),
     flowDir: resolveFromRoot(projectRoot, get("LANHU_FLOW_DIR"), ".lanhu/flows"),
     browserExecutablePath: get("LANHU_BROWSER_EXECUTABLE_PATH") || undefined,

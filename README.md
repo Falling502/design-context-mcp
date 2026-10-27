@@ -17,11 +17,11 @@ Copy-Item .env.example .env
 
 `.env` 默认使用项目内的 `.auth/storage-state.json` 保存登录态，使用 `downloads/` 保存下载资源，并把本地页面流程保存到 `.lanhu/flows/`。这些运行目录都已加入 `.gitignore`。
 
-Figma 和 Mockplus 默认复用同一个登录态；需要分别登录时，可以把登录态保存到 `.auth/figma-storage-state.json` 和 `.auth/mockplus-storage-state.json`，并设置对应环境变量。
+Figma 和 Mockplus 默认复用蓝湖登录态；如果项目内存在 `.auth/figma-storage-state.json` 或 `.auth/mockplus-storage-state.json`，程序会自动优先使用对应平台会话，也可以通过环境变量显式指定路径。
 
 Figma 还支持官方 REST API：将个人访问令牌保存在本机 `.auth/figma-api-token`（纯文本，仅包含令牌），或用 `FIGMA_ACCESS_TOKEN_FILE` 指定文件。令牌需要 `file_content:read` 权限，并有权读取目标文件。也支持 `FIGMA_ACCESS_TOKEN` 环境变量。请通过本机编辑器或凭据配置保存令牌，不要粘贴进聊天、命令历史或版本库。
 
-配置令牌后，Figma 页面树和节点图片走官方 API，不再依赖编辑器网页能否打开，也不需要浏览器登录态。API 令牌仅发送给 `https://api.figma.com/v1/`，资源 CDN 下载不携带令牌，认证请求禁止跨域重定向。未配置令牌时继续使用浏览器模式；已配置但令牌无效时明确报错。
+配置令牌后，Figma 页面树和节点图片优先走官方 API。API 令牌仅发送给 `https://api.figma.com/v1/`，资源 CDN 下载不携带令牌，认证请求禁止跨域重定向。遇到 HTTP 429、API 不可用或令牌失效时，如果存在 `FIGMA_STORAGE_STATE`，会自动切换到已登录浏览器会话；两条通道都不可用时才返回明确错误。
 
 ## 登录蓝湖
 
@@ -150,6 +150,12 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 
 截图工具仅在用户明确请求截图时使用。流程缩略图不会调用截图工具；Figma 文件封面也不能替代指定节点的缩略图。缺图会返回 `THUMBNAIL_UNAVAILABLE`，资源下载失败会返回 `DOWNLOAD_FAILED` 等明确错误，现有流程文件不会因此被改写。
 
+### 速度和还原准确度
+
+速度优化建立在可追溯的原图校验之上：同一个 MCP 进程内，相同缩略图 URL 的进行中请求只会发起一次；一批页面最多同时下载 4 张，返回顺序仍与左侧顺序一致。校验失败的响应不会进入缓存，也不会用旧图、截图、封面或其他节点图片补齐，因此失败时仍会明确中止并保留原流程文件。
+
+还原布局时，优先调用带 `node-id` 的 Figma URL 或平台元素检查工具。Figma 文件结构先读取 Canvas 和直接顶层画板，指定节点再按需读取完整节点树，其中包含节点位置、尺寸、填充、描边、圆角、字体样式和子节点数据；内部组件不会自动冒充页面。蓝湖可用 `lanhu_list_elements` 和 `lanhu_inspect_element` 读取右侧真实标注值，缺失字段会标记为未知，不推测默认间距或字体。
+
 ### Figma 和 Mockplus
 
 三个平台也可以通过统一的 `design_*` 工具调用，`provider` 默认会根据 URL 自动识别：
@@ -164,7 +170,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 
 对应工具包括 `design_list_pages`、`design_read_page`、`design_capture_page`、`design_list_assets`、`design_download_asset`、`design_connect_pages`、`design_get_flow` 和 `design_get_flow_context`。Figma 和 Mockplus 页面结构接口受登录态及平台版本影响；无法获得真实页面树时，工具会返回空页面列表和明确 warning，不会把 URL 节点或应用入口冒充左侧页面。只有拿到所选节点自身的真实缩略图并成功下载，才允许建立缩略图流程。
 
-Figma 官方 API 模式将 CANVAS/SECTION/GROUP 保留为分组，分组中的 FRAME/COMPONENT/INSTANCE/COMPONENT_SET 作为可选择节点。文件导航读取到第 3 层；链接指定的更深层节点通过 `/nodes` 单独验证并加入选择列表，不凭 URL 虚构节点。每个节点的图片来自 `/v1/images/<file-key>` 的同 ID 导出项（PNG，scale=1），空导出不使用其他图片补齐。成功的结构和导出响应缓存 5 分钟，首次批量导出可能较慢，单次导出等待至少 90 秒；遇到限流会返回明确错误及重试提示。`design_read_page` 在此模式返回真实 API 节点数据，不宣称读取了网页可见内容；`design_capture_page` 明确报不支持，不将节点导出图片冒称浏览器截图。
+Figma 官方 API 模式将 CANVAS/SECTION/GROUP 保留为分组，只把 Canvas 的直接顶层 FRAME/COMPONENT/INSTANCE/COMPONENT_SET 作为可选择页面；分组内部的实现细节不会自动列为页面。文件导航读取到第 2 层；链接指定的节点如果浅层响应没有子节点，会通过 `/nodes` 单独读取完整节点树，不凭 URL 虚构节点。每个节点的图片来自 `/v1/images/<file-key>` 的同 ID 导出项（PNG，scale=1），空导出不使用其他图片补齐。成功的结构和导出响应缓存 5 分钟，首次批量导出可能较慢，单次导出等待至少 90 秒；遇到限流会优先切换已登录浏览器会话。`design_read_page` 在 API 模式返回真实节点数据，不宣称读取了网页可见内容；`design_capture_page` 明确报不支持，不将节点导出图片冒称浏览器截图。
 
 摹客（Mockplus）的页面图片来自其设计模块接口的 `thumbURL` 或该页面自身的 `imageURL`。`imageURL` 是平台原始页面图片，不是浏览器截图。本适配器支持的是 `app.mockplus.cn`，不代表已支持墨刀。
 

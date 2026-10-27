@@ -106,17 +106,17 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     const provider = rawUrl ? detectProvider(rawUrl) : undefined;
     if (provider === "figma") {
       const candidate = config.figmaStorageStatePath || config.storageStatePath;
-      return existsSync(candidate) ? candidate : config.storageStatePath;
+      return config.figmaStorageStateConfigured || existsSync(candidate) ? candidate : config.storageStatePath;
     }
     if (provider === "mockplus") {
       const candidate = config.mockplusStorageStatePath || config.storageStatePath;
-      return existsSync(candidate) ? candidate : config.storageStatePath;
+      return config.mockplusStorageStateConfigured || existsSync(candidate) ? candidate : config.storageStatePath;
     }
     return config.storageStatePath;
   };
 
-  const ensure = async (rawUrl?: string): Promise<void> => {
-    if (rawUrl && detectProvider(rawUrl) === "figma" && figmaApi.available()) return;
+  const ensure = async (rawUrl?: string, forceBrowser = false): Promise<void> => {
+    if (!forceBrowser && rawUrl && detectProvider(rawUrl) === "figma" && figmaApi.available()) return;
     const storageStatePath = storageStateFor(rawUrl);
     if (!existsSync(storageStatePath)) {
       throw new McpError("AUTH_REQUIRED", "没有找到设计平台登录态。", "先运行 npm run auth 完成浏览器登录并保存对应平台会话。");
@@ -156,7 +156,26 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     const provider = detectProvider(rawUrl);
     if (!provider) throw new McpError("INVALID_URL", "页面 URL 不属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 的 HTTPS 页面链接。");
     const url = normalizeProviderUrl(provider, rawUrl).toString();
-    if (provider === "figma" && figmaApi.available()) return figmaApi.openPage(url, options?.viewport);
+    if (provider === "figma" && figmaApi.available()) {
+      try {
+        return await figmaApi.openPage(url, options?.viewport);
+      } catch (error) {
+        // The official API is preferred, but a rate-limited or unavailable API
+        // must not prevent a user who already logged in through the browser
+        // from reading the same file. Keep semantic errors such as a missing
+        // node on the API path so they remain actionable and deterministic.
+        const fallbackState = storageStateFor(url);
+        const canUseBrowser = error instanceof McpError
+          && ["PROVIDER_UNAVAILABLE", "AUTH_REQUIRED"].includes(error.code)
+          && existsSync(fallbackState);
+        if (!canUseBrowser) {
+          if (config.figmaStorageStateConfigured && !existsSync(fallbackState)) {
+            throw new McpError("AUTH_REQUIRED", "Figma API 不可用，且显式配置的浏览器登录态不存在。", "检查 FIGMA_STORAGE_STATE 路径，或先运行 npm run auth 保存 Figma 会话。", fallbackState);
+          }
+          throw error;
+        }
+      }
+    }
     const storageStatePath = storageStateFor(url);
     const previous = pageQueue;
     let release!: () => void;
@@ -164,7 +183,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     await previous;
     let page: Page;
     try {
-      await ensure(url);
+      await ensure(url, provider === "figma" && figmaApi.available());
       page = sharedPages.get(storageStatePath)!;
       if (!page || page.isClosed()) {
         page = await contexts.get(storageStatePath)!.newPage();
@@ -257,9 +276,12 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     await ensure(referer);
     let response: APIResponse;
     try {
-      const context = provider === "figma" && figmaApi.available()
-        ? await getApiContext()
-        : contexts.get(storageStateFor(referer))!.request;
+      // If a Figma page fell back to the logged-in browser, keep its cookies
+      // for CDN requests too. Pure API mode has no browser context and uses
+      // the token-free API request context as before.
+      const browserRequest = contexts.get(storageStateFor(referer))?.request;
+      const context = browserRequest || (provider === "figma" && figmaApi.available() ? await getApiContext() : undefined);
+      if (!context) throw new Error("设计平台资源请求上下文不可用");
       response = await context.get(url, {
         headers: { referer },
         timeout: config.timeoutMs,

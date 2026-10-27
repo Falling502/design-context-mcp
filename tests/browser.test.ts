@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Browser } from "playwright";
+import { chromium, request, type Browser } from "playwright";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBrowserManager, isProjectNavigationApi } from "../src/browser.js";
 import { loadConfig } from "../src/config.js";
@@ -56,7 +56,7 @@ async function browserFixture() {
     connected = true;
     return browser as unknown as Browser;
   });
-  return { manager: createBrowserManager(config), page, context, browser, launch, listeners, assetResponse, setUrl: (url: string) => { currentUrl = url; },
+  return { root, manager: createBrowserManager(config), page, context, browser, launch, listeners, assetResponse, setUrl: (url: string) => { currentUrl = url; },
     disconnect: () => { connected = false; } };
 }
 
@@ -77,6 +77,42 @@ describe("BrowserManager", () => {
       viewport: { width: 1440, height: 900 },
     });
     await expect(manager.ensure()).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+  });
+
+  it("falls back to the logged-in Figma browser session during an API cooldown", async () => {
+    const fixture = await browserFixture();
+    const root = await mkdtemp(join(tmpdir(), "lanhu-figma-fallback-"));
+    temporaryDirectories.push(root);
+    const figmaState = join(root, "figma.json");
+    await writeFile(figmaState, JSON.stringify({ cookies: [], origins: [] }));
+    const config = { ...loadConfig({ LANHU_PROJECT_ROOT: root, FIGMA_ACCESS_TOKEN: "test-only-token", FIGMA_STORAGE_STATE: figmaState }), storageStatePath: fixture.manager ? join(root, "missing.json") : figmaState };
+    const apiResponse = { status: () => 429, headers: () => ({ "retry-after": "3600" }), json: async () => ({}), dispose: vi.fn(async () => undefined) };
+    const apiContext = { get: vi.fn(async () => apiResponse), dispose: vi.fn(async () => undefined) };
+    vi.spyOn(request, "newContext").mockResolvedValue(apiContext as any);
+    const manager = createBrowserManager(config);
+    const loaded = await manager.openPage("https://www.figma.com/design/file-key/Coffee?node-id=1-2");
+    expect(loaded.url).toContain("figma.com/design/file-key");
+    expect(apiContext.get).toHaveBeenCalledTimes(1);
+    expect(fixture.launch).toHaveBeenCalledTimes(1);
+    const browserAssetCalls = fixture.context.request.get.mock.calls.length;
+    await manager.requestAsset("https://s3-alpha.figma.com/selected.png", loaded.url);
+    expect(fixture.context.request.get).toHaveBeenCalledTimes(browserAssetCalls + 1);
+    expect(apiContext.get).toHaveBeenCalledTimes(1);
+    await loaded.close();
+    await manager.close();
+  });
+
+  it("does not fall back to the generic session when a platform path was explicitly configured", async () => {
+    const fixture = await browserFixture();
+    const missing = join(fixture.root, "missing-figma.json");
+    const config = { ...loadConfig({ LANHU_PROJECT_ROOT: fixture.root, LANHU_STORAGE_STATE: join(fixture.root, "session.json"), FIGMA_STORAGE_STATE: missing, FIGMA_ACCESS_TOKEN: "test-only-token" }) };
+    const apiResponse = { status: () => 429, headers: () => ({ "retry-after": "3600" }), json: async () => ({}), dispose: vi.fn(async () => undefined) };
+    const apiContext = { get: vi.fn(async () => apiResponse), dispose: vi.fn(async () => undefined) };
+    vi.spyOn(request, "newContext").mockResolvedValue(apiContext as any);
+    const manager = createBrowserManager(config);
+    await expect(manager.openPage("https://www.figma.com/design/file-key/Coffee?node-id=1-2")).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+    expect(fixture.launch).not.toHaveBeenCalled();
+    await manager.close();
   });
 
   it("reuses one browser, session and tab across page reads and downloads", async () => {
