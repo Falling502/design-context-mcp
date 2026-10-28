@@ -129,7 +129,7 @@ describe("BrowserManager", () => {
     expect(launch).toHaveBeenCalledTimes(1);
     expect(browser.newContext).toHaveBeenCalledTimes(1);
     expect(context.newPage).toHaveBeenCalledTimes(1);
-    expect(page.goto.mock.calls.map(([target]) => target)).toEqual([url, url]);
+    expect(page.goto.mock.calls.map(([target]) => target)).toEqual([url]);
     expect(page.close).not.toHaveBeenCalled();
     expect(fixture.assetResponse.dispose).toHaveBeenCalledTimes(1);
     await manager.close();

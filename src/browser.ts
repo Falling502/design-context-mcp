@@ -193,6 +193,11 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     } catch (error) { release(); throw error; }
     const responseRecords: AssetResponseRecord[] = [];
     const navigationResponsePromises: Promise<ApiJsonResponse | undefined>[] = [];
+    // Element inspection and page reads can arrive as separate MCP calls. The
+    // shared tab already contains the requested document in that case, so a
+    // second navigation only adds network latency and can disturb the active
+    // annotation selection. Navigate only when this tab is on a different URL.
+    const alreadyLoaded = page.url() === url;
     const onResponse = (response: Response) => {
       const record = responseRecord(response);
       if (record.status >= 200 && record.status < 400) responseRecords.push(record);
@@ -211,19 +216,21 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     // page-tree response instead of sampling an incomplete list after 2 seconds.
     const needsNavigation = provider === "lanhu" ? new URL(url).hash.includes("/item/")
       : provider === "mockplus" && /\/app\/[^/]+\/design/.test(new URL(url).pathname);
-    const navigationReady = options?.waitForProjectNavigation === false || !needsNavigation ? Promise.resolve() : page.waitForResponse((response) => {
+    const navigationReady = alreadyLoaded || options?.waitForProjectNavigation === false || !needsNavigation ? Promise.resolve() : page.waitForResponse((response) => {
       const path = new URL(response.url()).pathname;
       return response.status() === 200 && (provider === "lanhu"
         ? path === "/api/project/images"
         : /^\/api\/v1\/app\/module\/[^/]+\/design$/.test(path));
     }, { timeout: config.timeoutMs }).then((response) => response.finished()).catch(() => undefined);
     try {
-      const response = await page.goto(url, { waitUntil: navigationWaitUntil(provider), timeout: config.timeoutMs });
-      if (response && response.status() >= 400) {
-        throw new McpError("PAGE_LOAD_FAILED", `设计平台页面返回 HTTP ${response.status()}。`, "确认当前账号有权限访问该页面，必要时为该平台保存独立登录态。");
+      if (!alreadyLoaded) {
+        const response = await page.goto(url, { waitUntil: navigationWaitUntil(provider), timeout: config.timeoutMs });
+        if (response && response.status() >= 400) {
+          throw new McpError("PAGE_LOAD_FAILED", `设计平台页面返回 HTTP ${response.status()}。`, "确认当前账号有权限访问该页面，必要时为该平台保存独立登录态。");
+        }
+        await page.waitForLoadState("networkidle", { timeout: Math.min(2_000, config.timeoutMs) }).catch(() => undefined);
+        await navigationReady;
       }
-      await page.waitForLoadState("networkidle", { timeout: Math.min(2_000, config.timeoutMs) }).catch(() => undefined);
-      await navigationReady;
       const capturedApiResponses = (await Promise.all(navigationResponsePromises)).filter((item): item is ApiJsonResponse => item !== undefined);
       const navigationCacheKey = `${storageStatePath}:${provider}:${url}`;
       if (capturedApiResponses.length > 0) navigationApiCache.set(navigationCacheKey, capturedApiResponses);
