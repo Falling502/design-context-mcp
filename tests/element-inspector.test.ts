@@ -19,7 +19,8 @@ function render(id) {
  const text = id === '5' ? '  核心底座 筑牢\\n第二行' : '核心技术底座';
  const size = id === '5' ? '12pt' : '14pt';
  const base = '<div class="annotation_item"><div class="subtitle">样式信息</div><ul>'+row('图层',[text])+row('位置',['28pt','279pt'])+row('大小',['319pt','64pt'])+row('不透明度',['100%'])+'</ul></div>';
- document.querySelector('.annotation_container').innerHTML=base+(id === '20' ? '' : '<div class="annotation_item"><div class="subtitle">文本</div><ul>'+row('字体',['PingFang SC-Regular'])+row('字重',['Regular'])+row('对齐',[''])+row('字号',[size])+row('空间',['0pt'])+row('行高',['20pt'])+row('内容',[text])+'</ul><div class="layer-info-var__value"><span class="copy_text">#353B46</span><span class="copy_text">100%</span></div></div>');
+ const slice = id === '14' ? '<div class="annotation_item slice_item"><div class="slice_name"><p class="copy_text">Slice A</p></div><div class="switch_background"><img src="https://lhcdn.lanhuapp.com/slice-a.png"></div><input type="hidden" value="PNG"><input type="hidden" value="Web"><ul class="down_list"><li class="list_li"><label><span class="mu-checkbox-label">标准点 @1x</span></label><span>200px x 64px</span></li></ul><input class="slice-quality" type="hidden" value="-1"></div>' : '';
+ document.querySelector('.annotation_container').innerHTML=base+(id === '20' ? '' : '<div class="annotation_item"><div class="subtitle">文本</div><ul>'+row('字体',['PingFang SC-Regular'])+row('字重',['Regular'])+row('对齐',[''])+row('字号',[size])+row('空间',['0pt'])+row('行高',['20pt'])+row('内容',[text])+'</ul><div class="layer-info-var__value"><span class="copy_text">#353B46</span><span class="copy_text">100%</span></div></div>')+slice;
  if (document.querySelector('.resolu_box > .resolu_title').textContent.startsWith('Web')) useWeb();
 }
 function useWeb(){document.querySelector('.resolu_box > .resolu_title').textContent='Web 375 x 835 px';document.querySelectorAll('.copy_text').forEach(e=>e.textContent=e.textContent.replace(/pt$/,'px'));document.querySelector('.resolu').style.display='none'}
@@ -62,12 +63,35 @@ describe("Lanhu element annotation inspection", { timeout: 20_000 }, () => {
     expect(result.raw.colors[0].value).toBe("#353B46");
   });
 
+  it("selects a layer when a later overlay intercepts pointer events", async () => {
+    await page.evaluate(() => {
+      const overlay = document.createElement("div");
+      overlay.className = "overlay";
+      Object.assign(overlay.style, { position: "absolute", left: "30px", top: "100px", width: "200px", height: "64px", zIndex: "10" });
+      document.body.append(overlay);
+    });
+    const result = await inspectElement(page, { layerId: "5" }, 1500);
+    expect(result.layerId).toBe("5");
+  });
+
   it("supports a viewport click and changes the selected layer instead of returning the previous panel", async () => {
     await inspectElement(page, { layerId: "5" }, 5000);
     const result = await inspectElement(page, { point: { x: 100, y: 240 } }, 5000);
     expect(result.layerId).toBe("14");
     expect(result.typography?.fontSize).toEqual({ value: 14, unit: "px" });
     expect(result.typography?.content).toBe("核心技术底座");
+  });
+
+  it("returns the platform slice preview and export scales for image layers", async () => {
+    const result = await inspectElement(page, { layerId: "14" }, 5000);
+    expect(result.slice).toMatchObject({
+      name: "Slice A",
+      previewUrl: "https://lhcdn.lanhuapp.com/slice-a.png",
+      format: "PNG",
+      platform: "Web",
+      compression: "-1",
+      scales: [{ label: "标准点 @1x", width: 200, height: 64, text: "标准点 @1x 200px x 64px" }],
+    });
   });
 
   it("verifies six actual clipboard writes and restores previous clipboard contents", async () => {
@@ -108,9 +132,29 @@ describe("Lanhu element annotation inspection", { timeout: 20_000 }, () => {
     const result = await inspectElement(page, { layerId: "20" }, 5000);
     expect(result.typography).toBeNull();
     expect(result.distances).toEqual([]);
-    const raw = { platform: "Web", fields: [{ section: "文本", label: "行高", values: ["自动"] }], colors: [], code: null, distances: [] };
+    const raw = { platform: "Web", fields: [{ section: "文本", label: "行高", values: ["自动"] }], colors: [], code: null, distances: [], slice: null };
     expect(normalizePanel(raw).typography?.lineHeight).toBeNull();
     expect(normalizePanel(raw).missingFields).toContain("lineHeight");
+  });
+
+  it("uses the annotation code block when a panel row is blank", async () => {
+    const raw = {
+      platform: "Web",
+      fields: [
+        { section: "文本", label: "字体", values: [""] },
+        { section: "文本", label: "对齐", values: [""] },
+        { section: "文本", label: "字号", values: [""] },
+      ],
+      colors: [],
+      code: "font-family: DingTalk JinBuTi, DingTalk JinBuTi;\nfont-size: 18px;\ntext-align: justified;",
+      distances: [],
+      slice: null,
+    };
+    expect(normalizePanel(raw).typography).toMatchObject({
+      fontFamily: "DingTalk JinBuTi, DingTalk JinBuTi",
+      fontSize: { value: 18, unit: "px" },
+      textAlign: "justified",
+    });
   });
 
   it("waits for a provisional canvas scale to settle before publishing coordinates", async () => {

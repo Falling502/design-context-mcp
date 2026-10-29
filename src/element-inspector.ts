@@ -12,6 +12,15 @@ export interface PanelData {
   colors: Array<{ section: string; value: string; opacity: string }>;
   code: string | null;
   distances: Array<{ direction: string; value: string }>;
+  slice: SlicePanelData | null;
+}
+export interface SlicePanelData {
+  name: string | null;
+  previewUrl: string | null;
+  format: string | null;
+  platform: string | null;
+  scales: Array<{ label: string; width?: number; height?: number; text: string }>;
+  compression: string | null;
 }
 
 function measure(value: string | undefined) {
@@ -19,15 +28,24 @@ function measure(value: string | undefined) {
   return match ? { value: Number(match[1]), unit: match[2] } : null;
 }
 
+function codeProperty(code: string | null, property: string): string | null {
+  if (!code) return null;
+  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return code.match(new RegExp(`(?:^|[;\\n])\\s*${escaped}\\s*:\\s*([^;\\n]+)`, "i"))?.[1]?.trim() || null;
+}
+
 export function normalizePanel(raw: PanelData) {
   const row = (label: string) => raw.fields.find((field) => field.label === label)?.values ?? [];
   const value = (label: string) => row(label)[0]?.trim() || null;
+  const css = (property: string) => codeProperty(raw.code, property);
   const missing: string[] = [];
   const typography = {
-    fontFamily: value("字体"), fontWeight: value("字重"), textAlign: value("对齐"),
-    fontSize: measure(value("字号") ?? undefined),
-    letterSpacing: measure(value("空间")?.replace(/\s*字间距\s*$/, "") ?? undefined),
-    lineHeight: measure(value("行高") ?? undefined),
+    fontFamily: value("字体") || css("font-family"),
+    fontWeight: value("字重") || css("font-weight"),
+    textAlign: value("对齐") || css("text-align"),
+    fontSize: measure(value("字号") ?? css("font-size") ?? undefined),
+    letterSpacing: measure(value("空间")?.replace(/\s*字间距\s*$/, "") || css("letter-spacing") || undefined),
+    lineHeight: measure(value("行高") ?? css("line-height") ?? undefined),
     // Whitespace can be meaningful in the copied design text.
     content: row("内容")[0] ?? null,
   };
@@ -42,6 +60,7 @@ export function normalizePanel(raw: PanelData) {
     typography: isText ? typography : null,
     colors: raw.colors,
     distances: raw.distances,
+    slice: raw.slice,
     missingFields: missing,
     raw,
   };
@@ -123,10 +142,27 @@ async function readPanel(page: Page): Promise<PanelData> {
     const distances = [...document.querySelectorAll(".layers_distance_box [data-info], .layer_margin_box [data-info]")]
       .filter((element) => element.checkVisibility())
       .map((element) => ({ direction: element.parentElement?.className || "", value: element.getAttribute("data-info")! }));
+    const slice = document.querySelector<HTMLElement>(".annotation_container .slice_item");
+    const hiddenValues = slice ? [...slice.querySelectorAll<HTMLInputElement>("input[type=hidden]")].map((input) => input.value).filter(Boolean) : [];
+    const scales = slice ? [...slice.querySelectorAll(".down_list .list_li")].map((item) => {
+      const label = item.querySelector(".mu-checkbox-label")?.textContent?.trim() || "";
+      const text = (item.textContent || "").replace(/\s+/g, " ").trim();
+      const match = text.match(/(\d+(?:\.\d+)?)px\s*x\s*(\d+(?:\.\d+)?)px/i);
+      const size = match ? `${match[1]}px x ${match[2]}px` : "";
+      return { label, ...(match ? { width: Number(match[1]), height: Number(match[2]) } : {}), text: [label, size].filter(Boolean).join(" ") };
+    }) : [];
     return {
       platform: (document.querySelector(".resolu_box > .resolu_title")?.textContent || "").replace(/\s+/g, " ").trim(),
       fields, colors, distances,
       code: container.querySelector(".code_box code")?.textContent ?? null,
+      slice: slice ? {
+        name: slice.querySelector(".slice_name .copy_text")?.textContent?.trim() || null,
+        previewUrl: slice.querySelector<HTMLImageElement>(".switch_background img")?.src || null,
+        format: hiddenValues[0] || null,
+        platform: hiddenValues[1] || null,
+        scales,
+        compression: slice.querySelector<HTMLInputElement>(".slice-quality, .select_quality input[type=hidden]")?.value || null,
+      } : null,
     };
   });
 }
@@ -138,6 +174,22 @@ function copyLocator(page: Page, field: CopyField): Locator {
     width: "大小", height: "大小", opacity: "不透明度", fontSize: "字号", letterSpacing: "空间", lineHeight: "行高", content: "内容",
   };
   return panel.getByText(labels[field], { exact: true }).locator("..").locator(".copy_text").nth(field === "height" ? 1 : 0);
+}
+
+async function selectLayer(target: Locator, timeout: number) {
+  try {
+    await target.click({ timeout });
+  } catch (error) {
+    // The layer list is a stack: a later slice can cover an earlier parent
+    // layer and make a pointer click impossible. Dispatch the same DOM click
+    // handler on the resolved target, then let the selection assertion below
+    // prove that the annotation panel changed to this layer.
+    const details = error instanceof Error ? error.message : String(error);
+    if (!/intercepts pointer events|Timeout .* exceeded/i.test(details)) throw error;
+    for (const eventType of ["mousedown", "mouseup", "click"] as const) {
+      await target.dispatchEvent(eventType, undefined, { timeout });
+    }
+  }
 }
 
 async function verifyCopies(page: Page, fields: CopyField[], timeout: number) {
@@ -194,7 +246,7 @@ export async function inspectElement(page: Page, input: ElementTarget, timeout: 
     } else {
       const target = page.locator(`.layers_item[data-id="${layerId}"]`);
       if (await target.count() !== 1) throw new McpError("ELEMENT_NOT_FOUND", "当前页面不存在此图层 ID。", "重新调用 lanhu_list_elements 获取当前设计版本的图层 ID。");
-      await target.click({ timeout });
+      await selectLayer(target, timeout);
     }
     await page.waitForFunction((id) => {
       const selected = document.querySelector(".layers_item.layer_select[data-id]");
