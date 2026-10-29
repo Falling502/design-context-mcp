@@ -301,6 +301,18 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     return withPage(manager, url, async (page) => ({ content: [textContent(await page.inspectElement({ layerId, point, copyFields }))] }), { waitForProjectNavigation: false });
   }));
 
+  server.registerTool("lanhu_inspect_elements", {
+    title: "批量读取蓝湖元素标注样式",
+    description: "在同一个稳定蓝湖画布会话中按传入顺序读取多个图层的真实标注面板，返回字体 CSS、尺寸、原文、切片信息和相交图层堆叠关系；缺少任一图层时整批报错，不返回部分结果。",
+    inputSchema: {
+      url: pageUrlSchema,
+      layerIds: z.array(z.string().regex(/^[\w:.-]{1,200}$/)).min(1).max(100).describe("当前设计版本的图层 ID，顺序会保留"),
+      copyFields: z.array(z.enum(copyableFields)).max(copyableFields.length).default([]).describe("对每个元素额外点击并核对相同字段；结束后恢复浏览器剪贴板"),
+    },
+  }, async ({ url, layerIds, copyFields }) => safely(async () => withPage(manager, url, async (page) => ({
+    content: [textContent(await page.inspectElements(layerIds, copyFields))],
+  }), { waitForProjectNavigation: false })));
+
   server.registerTool("lanhu_read_page", {
     title: "读取蓝湖页面",
     description: "读取蓝湖页面的标题、文本、链接、尺寸和资源摘要。",

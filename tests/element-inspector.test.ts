@@ -1,6 +1,6 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { inspectElement, listElements, normalizePanel } from "../src/element-inspector.js";
+import { inspectElement, inspectElements, listElements, normalizePanel } from "../src/element-inspector.js";
 
 const fixture = `<!doctype html><meta charset="utf-8">
 <style>.layers_item{position:absolute;left:30px;width:200px;height:64px}.info-drawer{position:absolute;left:600px;top:0;width:350px;height:600px;overflow:auto}.resolu{display:none}.copy_text{display:inline-block;cursor:pointer}.item_title{display:inline-block;width:80px}li{min-height:32px}</style>
@@ -70,8 +70,34 @@ describe("Lanhu element annotation inspection", { timeout: 20_000 }, () => {
       Object.assign(overlay.style, { position: "absolute", left: "30px", top: "100px", width: "200px", height: "64px", zIndex: "10" });
       document.body.append(overlay);
     });
+    const started = Date.now();
     const result = await inspectElement(page, { layerId: "5" }, 1500);
     expect(result.layerId).toBe("5");
+    expect(Date.now() - started).toBeLessThan(1400);
+  });
+
+  it("returns the selected image layer's stacking metadata and overlapping slices", async () => {
+    await page.evaluate(() => {
+      const layer = document.querySelector<HTMLElement>('.layers_item[data-id="5"]')!;
+      layer.style.top = "220px";
+    });
+    const result = await inspectElement(page, { layerId: "14" }, 5000);
+    expect(result.stack).toMatchObject({
+      selected: { layerId: "14", index: 1 },
+      overlapping: [expect.objectContaining({ layerId: "5", index: 0, isSlice: false })],
+    });
+  });
+
+  it("reads several layers in one stable canvas session", async () => {
+    const started = Date.now();
+    const result = await inspectElements(page, ["5", "14"], 5000);
+    expect(result.elements).toHaveLength(2);
+    expect(result.elements.map((item) => item.layerId)).toEqual(["5", "14"]);
+    expect(result.elements[0].typography?.css).toMatchObject({ fontFamily: "PingFang SC", fontWeight: "400" });
+    expect(result.elements[1].slice?.previewUrl).toBe("https://lhcdn.lanhuapp.com/slice-a.png");
+    expect(result.elements[0].stack?.overlapFilter).toBe("slices-only");
+    expect(result.elements[0].stack?.overlapping.every((item) => item.isSlice)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(2500);
   });
 
   it("supports a viewport click and changes the selected layer instead of returning the previous panel", async () => {
@@ -155,6 +181,32 @@ describe("Lanhu element annotation inspection", { timeout: 20_000 }, () => {
       fontSize: { value: 18, unit: "px" },
       textAlign: "justified",
     });
+    expect(normalizePanel(raw).typography?.css).toMatchObject({
+      fontFamily: "DingTalk JinBuTi, DingTalk JinBuTi",
+      fontSize: "18px",
+      textAlign: "justified",
+    });
+  });
+
+  it("normalizes localized font labels into usable CSS values", () => {
+    const raw = {
+      platform: "Web",
+      fields: [
+        { section: "文本", label: "字体", values: ["PingFang SC Regular"] },
+        { section: "文本", label: "字重", values: ["中等"] },
+      ],
+      colors: [], code: null, distances: [], slice: null,
+    };
+    expect(normalizePanel(raw).typography?.css).toMatchObject({ fontFamily: "PingFang SC", fontWeight: "500" });
+  });
+
+  it("marks a platform slice without an original preview instead of inventing an image", () => {
+    const raw = {
+      platform: "Web",
+      fields: [{ section: "样式信息", label: "大小", values: ["100px", "100px"] }],
+      colors: [], code: null, distances: [], slice: { name: "Missing", previewUrl: null, format: "PNG", platform: "Web", scales: [], compression: null },
+    };
+    expect(normalizePanel(raw).missingFields).toContain("slicePreviewUrl");
   });
 
   it("waits for a provisional canvas scale to settle before publishing coordinates", async () => {

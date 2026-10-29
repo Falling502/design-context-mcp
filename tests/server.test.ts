@@ -38,7 +38,7 @@ describe("MCP server", () => {
     expect(names).toEqual(expect.arrayContaining([
       "lanhu_read_page", "lanhu_capture_page", "lanhu_list_assets",
       "lanhu_download_asset", "lanhu_open_page", "lanhu_list_projects", "lanhu_list_pages",
-      "lanhu_list_sidebar", "lanhu_connect_pages", "lanhu_get_flow", "lanhu_get_flow_context",
+      "lanhu_list_sidebar", "lanhu_connect_pages", "lanhu_get_flow", "lanhu_get_flow_context", "lanhu_inspect_elements",
       "design_list_pages", "design_read_page", "design_capture_page", "design_list_assets", "design_download_asset",
       "design_connect_pages", "design_get_flow", "design_get_flow_context",
     ]));

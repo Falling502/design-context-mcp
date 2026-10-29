@@ -23,6 +23,16 @@ export interface SlicePanelData {
   compression: string | null;
 }
 
+export interface LayerStackEntry {
+  layerId: string;
+  index: number | null;
+  bounds: { x: number; y: number; width: number; height: number };
+  isSlice: boolean;
+  visible: boolean;
+  zIndex: number | null;
+  opacity: number | null;
+}
+
 function measure(value: string | undefined) {
   const match = value?.trim().match(/^(-?(?:\d+(?:\.\d+)?|\.\d+))\s*(px|pt|dp|rpx|rem|%)$/);
   return match ? { value: Number(match[1]), unit: match[2] } : null;
@@ -32,6 +42,41 @@ function codeProperty(code: string | null, property: string): string | null {
   if (!code) return null;
   const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return code.match(new RegExp(`(?:^|[;\\n])\\s*${escaped}\\s*:\\s*([^;\\n]+)`, "i"))?.[1]?.trim() || null;
+}
+
+function cssMeasure(value: { value: number; unit: string } | null): string | null {
+  return value ? `${value.value}${value.unit}` : null;
+}
+
+function cssFontFamily(value: string | null): string | null {
+  if (!value) return null;
+  // Lanhu sometimes appends the weight to the panel label (for example
+  // "PingFang SC-Regular"). CSS's font-family value is the family only;
+  // keep the original panel value above while exposing a usable CSS value.
+  return value.replace(/\s*[-_\s]\s*(?:thin|extralight|extra\s*light|light|regular|normal|medium|semibold|semi\s*bold|bold|extrabold|extra\s*bold|black|heavy)$/i, "").trim() || value;
+}
+
+function cssWeight(value: string | null): string | null {
+  if (!value) return null;
+  const normalized = value.trim();
+  if (/^(?:\d{3}|normal|bold|bolder|lighter)$/.test(normalized)) return normalized;
+  const weights: Record<string, string> = {
+    thin: "100", hairline: "100", extralight: "200", "extra light": "200", light: "300",
+    regular: "400", normal: "400", book: "400", medium: "500", semibold: "600", "semi bold": "600",
+    bold: "700", extrabold: "800", "extra bold": "800", black: "900", heavy: "900",
+    "常规": "400", "标准": "400", "正常": "400", "细体": "300", "中等": "500", "半粗": "600", "粗体": "700", "特粗": "800", "黑体": "900",
+  };
+  return weights[normalized.toLowerCase()] || normalized;
+}
+
+function cssAlign(value: string | null): string | null {
+  if (!value) return null;
+  const normalized = value.trim().toLowerCase();
+  const values: Record<string, string> = {
+    "左对齐": "left", "居中对齐": "center", "右对齐": "right", "两端对齐": "justify", "分散对齐": "justify",
+    left: "left", center: "center", right: "right", justify: "justify", justified: "justified",
+  };
+  return values[normalized] || value;
 }
 
 export function normalizePanel(raw: PanelData) {
@@ -49,15 +94,28 @@ export function normalizePanel(raw: PanelData) {
     // Whitespace can be meaningful in the copied design text.
     content: row("内容")[0] ?? null,
   };
+  const cssTypography = {
+    fontFamily: css("font-family") || cssFontFamily(typography.fontFamily),
+    fontWeight: css("font-weight") || cssWeight(typography.fontWeight),
+    fontStyle: css("font-style"),
+    fontSize: css("font-size") || cssMeasure(typography.fontSize),
+    letterSpacing: css("letter-spacing") || cssMeasure(typography.letterSpacing),
+    lineHeight: css("line-height") || cssMeasure(typography.lineHeight),
+    textAlign: css("text-align") || cssAlign(typography.textAlign),
+    textTransform: css("text-transform"),
+    textDecoration: css("text-decoration"),
+    color: css("color") || raw.colors.find((color) => color.section === "文本")?.value || null,
+  };
   const isText = raw.fields.some((field) => field.section === "文本");
   if (isText) for (const [key, entry] of Object.entries(typography)) if (entry === null) missing.push(key);
+  if (raw.slice && !raw.slice.previewUrl) missing.push("slicePreviewUrl");
   return {
     platform: raw.platform,
     name: value("图层") || value("组"),
     position: { x: measure(row("位置")[0]), y: measure(row("位置")[1]) },
     size: { width: measure(row("大小")[0]), height: measure(row("大小")[1]) },
     opacity: measure(value("不透明度") ?? undefined),
-    typography: isText ? typography : null,
+    typography: isText ? { ...typography, css: cssTypography } : null,
     colors: raw.colors,
     distances: raw.distances,
     slice: raw.slice,
@@ -114,9 +172,46 @@ export async function listElements(page: Page, timeout: number, limit = 200, off
         bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
         inViewport: rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth,
         isSlice: element.classList.contains("slice"),
+        zIndex: Number.isFinite(Number(getComputedStyle(element).zIndex)) ? Number(getComputedStyle(element).zIndex) : null,
+        opacity: Number.isFinite(Number(getComputedStyle(element).opacity)) ? Number(getComputedStyle(element).opacity) : null,
       };
     }),
   }), { limit, offset });
+}
+
+async function readLayerStack(page: Page, selectedId: string, filter: "all" | "slices-only" = "all"): Promise<{ selected: LayerStackEntry | null; overlapping: LayerStackEntry[]; order: "data-index-ascending"; overlapFilter: "all" | "slices-only" }> {
+  return page.locator(".layers_item[data-id]").evaluateAll((elements, options) => {
+    const entries: LayerStackEntry[] = elements.map((element) => {
+      const html = element as HTMLElement;
+      const rect = html.getBoundingClientRect();
+      const style = getComputedStyle(html);
+      const parsedIndex = Number(html.getAttribute("data-index"));
+      const parsedZ = Number(style.zIndex);
+      const parsedOpacity = Number(style.opacity);
+      return {
+        layerId: html.getAttribute("data-id")!,
+        index: Number.isFinite(parsedIndex) ? parsedIndex : null,
+        bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        isSlice: html.classList.contains("slice"),
+        visible: rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none",
+        zIndex: Number.isFinite(parsedZ) ? parsedZ : null,
+        opacity: Number.isFinite(parsedOpacity) ? parsedOpacity : null,
+      };
+    });
+    const selected = entries.find((entry) => entry.layerId === options.id) || null;
+    const overlaps = selected ? entries.filter((entry) => entry.layerId !== options.id
+      && entry.bounds.x < selected.bounds.x + selected.bounds.width
+      && entry.bounds.x + entry.bounds.width > selected.bounds.x
+      && entry.bounds.y < selected.bounds.y + selected.bounds.height
+      && entry.bounds.y + entry.bounds.height > selected.bounds.y) : [];
+    const filtered = options.filter === "slices-only" ? overlaps.filter((entry) => entry.isSlice) : overlaps;
+    return {
+      selected,
+      overlapping: filtered.sort((left, right) => (left.index ?? Number.MAX_SAFE_INTEGER) - (right.index ?? Number.MAX_SAFE_INTEGER)),
+      order: "data-index-ascending" as const,
+      overlapFilter: options.filter,
+    };
+  }, { id: selectedId, filter });
 }
 
 async function readPanel(page: Page): Promise<PanelData> {
@@ -176,9 +271,19 @@ function copyLocator(page: Page, field: CopyField): Locator {
   return panel.getByText(labels[field], { exact: true }).locator("..").locator(".copy_text").nth(field === "height" ? 1 : 0);
 }
 
-async function selectLayer(target: Locator, timeout: number) {
+async function selectLayer(page: Page, target: Locator, timeout: number) {
+  const layerId = await target.getAttribute("data-id").catch(() => null);
+  if (layerId) {
+    // A covered layer can make Playwright wait for the full click timeout even
+    // though Lanhu's own delegated DOM handler can select it immediately.
+    // Dispatch first and prove that the panel changed; this keeps covered
+    // image/text layers fast while retaining a trusted click fallback.
+    for (const eventType of ["mousedown", "mouseup", "click"] as const) await target.dispatchEvent(eventType, undefined, { timeout: Math.min(timeout, 500) });
+    const selected = await page.waitForFunction((id) => document.querySelector(".layers_item.layer_select[data-id]")?.getAttribute("data-id") === id, layerId, { timeout: Math.min(timeout, 500) }).then(() => true).catch(() => false);
+    if (selected) return;
+  }
   try {
-    await target.click({ timeout });
+    await target.click({ timeout: Math.min(timeout, 800) });
   } catch (error) {
     // The layer list is a stack: a later slice can cover an earlier parent
     // layer and make a pointer click impossible. Dispatch the same DOM click
@@ -186,9 +291,7 @@ async function selectLayer(target: Locator, timeout: number) {
     // prove that the annotation panel changed to this layer.
     const details = error instanceof Error ? error.message : String(error);
     if (!/intercepts pointer events|Timeout .* exceeded/i.test(details)) throw error;
-    for (const eventType of ["mousedown", "mouseup", "click"] as const) {
-      await target.dispatchEvent(eventType, undefined, { timeout });
-    }
+    for (const eventType of ["mousedown", "mouseup", "click"] as const) await target.dispatchEvent(eventType, undefined, { timeout: Math.min(timeout, 500) });
   }
 }
 
@@ -226,11 +329,38 @@ async function verifyCopies(page: Page, fields: CopyField[], timeout: number) {
   return checks;
 }
 
+async function readSelectedLayer(page: Page, layerId: string, copyFields: CopyField[], timeout: number, stackFilter: "all" | "slices-only" = "all") {
+  await page.waitForFunction((id) => {
+    const selected = document.querySelector(".layers_item.layer_select[data-id]");
+    return selected?.getAttribute("data-id") === id && document.querySelector(".annotation_container .item_title") !== null;
+  }, layerId, { timeout });
+  const title = page.locator(".resolu_box > .resolu_title");
+  if (!/^Web\b/.test((await title.innerText()).trim())) {
+    await title.click({ timeout });
+    await page.locator(".resolu .device-list-top li").filter({ hasText: /^\s*Web\s*px\s*$/ }).click({ timeout });
+    await page.waitForFunction(() => /^Web\b/.test((document.querySelector(".resolu_box > .resolu_title")?.textContent || "").trim()), null, { timeout });
+  }
+  const raw = await readPanel(page);
+  if (!raw.fields.some((field) => field.label === "大小")) throw new Error("右侧未返回当前元素的尺寸字段。");
+  const stack = await readLayerStack(page, layerId, stackFilter);
+  const warnings = await page.getByText("由于打开过分享页，用户状态发生变化，为安全起见，请重新登录", { exact: true }).count()
+    ? ["蓝湖显示登录态变化提示；本次标注读取成功，后续如访问失败需刷新登录态。"] : [];
+  return {
+    url: page.url(), layerId, source: "lanhu-annotation-panel",
+    coordinateSpace: "lanhu-design-logical-px", selectionCoordinateSpace: "browser-viewport-css-px",
+    ...normalizePanel(raw), stack, copyChecks: await verifyCopies(page, copyFields, timeout), warnings,
+  };
+}
+
+function assertLayerId(layerId: string) {
+  if (!/^[\w:.-]{1,200}$/.test(layerId)) throw new McpError("ELEMENT_INVALID", "图层 ID 格式无效。", "使用 lanhu_list_elements 返回的 layerId。");
+}
+
 export async function inspectElement(page: Page, input: ElementTarget, timeout: number) {
   if (Boolean(input.layerId) === Boolean(input.point)) {
     throw new McpError("ELEMENT_INVALID", "必须且只能提供 layerId 或 point 其中一个。", "先调用 lanhu_list_elements 获取图层 ID，或传入浏览器视口坐标。");
   }
-  if (input.layerId && !/^[\w:.-]{1,200}$/.test(input.layerId)) throw new McpError("ELEMENT_INVALID", "图层 ID 格式无效。", "使用 lanhu_list_elements 返回的 layerId。");
+  if (input.layerId) assertLayerId(input.layerId);
   await waitForLayers(page, timeout);
   let layerId = input.layerId;
   try {
@@ -246,29 +376,33 @@ export async function inspectElement(page: Page, input: ElementTarget, timeout: 
     } else {
       const target = page.locator(`.layers_item[data-id="${layerId}"]`);
       if (await target.count() !== 1) throw new McpError("ELEMENT_NOT_FOUND", "当前页面不存在此图层 ID。", "重新调用 lanhu_list_elements 获取当前设计版本的图层 ID。");
-      await selectLayer(target, timeout);
+      await selectLayer(page, target, timeout);
     }
-    await page.waitForFunction((id) => {
-      const selected = document.querySelector(".layers_item.layer_select[data-id]");
-      return selected?.getAttribute("data-id") === id && document.querySelector(".annotation_container .item_title") !== null;
-    }, layerId, { timeout });
-    const title = page.locator(".resolu_box > .resolu_title");
-    if (!/^Web\b/.test((await title.innerText()).trim())) {
-      await title.click({ timeout });
-      await page.locator(".resolu .device-list-top li").filter({ hasText: /^\s*Web\s*px\s*$/ }).click({ timeout });
-      await page.waitForFunction(() => /^Web\b/.test((document.querySelector(".resolu_box > .resolu_title")?.textContent || "").trim()), null, { timeout });
-    }
-    const raw = await readPanel(page);
-    if (!raw.fields.some((field) => field.label === "大小")) throw new Error("右侧未返回当前元素的尺寸字段。");
-    const warnings = await page.getByText("由于打开过分享页，用户状态发生变化，为安全起见，请重新登录", { exact: true }).count()
-      ? ["蓝湖显示登录态变化提示；本次标注读取成功，后续如访问失败需刷新登录态。"] : [];
-    return {
-      url: page.url(), layerId, source: "lanhu-annotation-panel",
-      coordinateSpace: "lanhu-design-logical-px", selectionCoordinateSpace: "browser-viewport-css-px",
-      ...normalizePanel(raw), copyChecks: await verifyCopies(page, input.copyFields || [], timeout), warnings,
-    };
+    if (!layerId) throw new McpError("ELEMENT_NOT_FOUND", "该请求没有解析出蓝湖图层 ID。", "重新调用 lanhu_list_elements 获取当前设计版本的图层 ID。");
+    return await readSelectedLayer(page, layerId, input.copyFields || [], timeout);
   } catch (error) {
     if (error instanceof McpError) throw error;
     throw new McpError("ELEMENT_UNAVAILABLE", "无法可靠选中元素并读取其标注面板。", "检查图层是否被覆盖、当前链接是否为设计标注页，或改用可见元素的坐标。", error instanceof Error ? error.message : undefined);
+  }
+}
+
+export async function inspectElements(page: Page, layerIds: string[], timeout: number, copyFields: CopyField[] = []) {
+  const ids = [...new Set(layerIds)];
+  if (!ids.length) throw new McpError("ELEMENT_INVALID", "至少提供一个图层 ID。", "先调用 lanhu_list_elements 获取图层 ID。");
+  if (ids.length > 100) throw new McpError("ELEMENT_INVALID", "一次最多读取 100 个图层。", "分批调用 lanhu_inspect_elements。");
+  for (const layerId of ids) assertLayerId(layerId);
+  await waitForLayers(page, timeout);
+  try {
+    const elements = [];
+    for (const layerId of ids) {
+      const target = page.locator(`.layers_item[data-id="${layerId}"]`);
+      if (await target.count() !== 1) throw new McpError("ELEMENT_NOT_FOUND", `当前页面不存在图层 ID：${layerId}。`, "重新调用 lanhu_list_elements 获取当前设计版本的图层 ID。");
+      await selectLayer(page, target, timeout);
+      elements.push(await readSelectedLayer(page, layerId, copyFields, timeout, "slices-only"));
+    }
+    return { url: page.url(), coordinateSpace: "lanhu-design-logical-px", elements };
+  } catch (error) {
+    if (error instanceof McpError) throw error;
+    throw new McpError("ELEMENT_UNAVAILABLE", "无法可靠读取一个或多个蓝湖图层的标注面板。", "检查图层是否被覆盖、当前链接是否为设计标注页后重试。", error instanceof Error ? error.message : undefined);
   }
 }

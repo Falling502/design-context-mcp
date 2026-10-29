@@ -7,7 +7,7 @@ import { assertTrustedAssetUrl, assertTrustedDesignPageUrl } from "./security.js
 import type { ApiJsonResponse, AssetResponseRecord, PageLink } from "./types.js";
 import { assertProviderUrl, detectProvider, isProviderNavigationApi, navigationWaitUntil, normalizeProviderUrl } from "./providers/registry.js";
 import { createFigmaApiClient } from "./providers/figma-api.js";
-import { inspectElement, listElements, type ElementTarget } from "./element-inspector.js";
+import { inspectElement, inspectElements, listElements, type CopyField, type ElementTarget } from "./element-inspector.js";
 
 export interface AssetRequestResult {
   status: number;
@@ -29,6 +29,7 @@ export interface LoadedPage {
   assetMimeTypes?: Record<string, string>;
   listElements(limit?: number, offset?: number): ReturnType<typeof listElements>;
   inspectElement(input: ElementTarget): ReturnType<typeof inspectElement>;
+  inspectElements(layerIds: string[], copyFields?: CopyField[]): ReturnType<typeof inspectElements>;
   screenshot(fullPage: boolean): Promise<Buffer>;
   close(): Promise<void>;
 }
@@ -76,7 +77,7 @@ function figmaFileKey(rawUrl: string): string | undefined {
   }
 }
 
-async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close" | "listElements" | "inspectElement">> {
+async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close" | "listElements" | "inspectElement" | "inspectElements">> {
   const [html, title, text, links, performanceUrls] = await Promise.all([
     page.content(),
     page.title().catch(() => ""),
@@ -257,6 +258,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
         ...data,
         listElements: (limit, offset) => listElements(page, config.timeoutMs, limit, offset),
         inspectElement: (input) => inspectElement(page, input, config.timeoutMs),
+        inspectElements: (layerIds, copyFields) => inspectElements(page, layerIds, config.timeoutMs, copyFields),
         screenshot: (fullPage) => page.screenshot({ type: "png", fullPage }),
         close: async () => {
           if (released) return;

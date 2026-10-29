@@ -148,6 +148,8 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 
 `lanhu_list_elements` 列出蓝湖标注页图层 ID、顺序、视口坐标和 `isSlice`；`lanhu_inspect_element` 通过图层 ID 或坐标选择元素，读取右侧真实字体、尺寸、颜色、字距和文本，也可点击右侧字段复制并核验剪贴板。面板行为空时，工具会读取同一标注面板提供的 CSS 代码块补齐真实 CSS 值，不会推测默认字体或间距。对于切图/图片层，结果还包含蓝湖提供的 `slice.previewUrl`、切图名称、格式、平台、压缩设置和每个导出倍率的真实尺寸；把 `slice.previewUrl` 传给 `lanhu_download_asset` 下载原始切图，再按图层 `index`、位置、尺寸和透明度叠放。缺失值不推测，不使用截图 OCR 或整页原图替代切图。
 
+需要还原一组元素时调用 `lanhu_inspect_elements`，在同一个已稳定的画布会话中一次读取最多 100 个图层，避免每个图层重新等待页面。每个结果的 `typography.css` 是可以直接映射到实现代码的字体族、数值字重、字号、行高、字距、对齐和颜色；`stack.selected` 与 `stack.overlapping` 返回真实 `data-index`、边界、透明度和切片标记，批量模式只返回相交切片并按 `index` 从小到大叠放。若平台没有提供原始切片 URL，`missingFields` 会包含 `slicePreviewUrl`，调用方必须报缺图，不能用截图或其他图片替换。任一图层不存在或右侧面板读取失败时整批报错，不返回部分结果。
+
 截图工具仅在用户明确请求截图时使用。流程缩略图不会调用截图工具；Figma 文件封面也不能替代指定节点的缩略图。缺图会返回 `THUMBNAIL_UNAVAILABLE`，资源下载失败会返回 `DOWNLOAD_FAILED` 等明确错误，现有流程文件不会因此被改写。
 
 ### 速度和还原准确度
