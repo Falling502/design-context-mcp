@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { z } from "zod";
 import type { BrowserManager } from "./browser.js";
+import { optimizeDescription } from "./ai.js";
 import type { AppConfig } from "./config.js";
 import { editorHtml } from "./editor-ui.js";
 import { errorToJson, McpError } from "./errors.js";
@@ -148,6 +149,12 @@ export async function startFlowEditor(options: { manager: BrowserManager; config
       if (request.method !== "POST" || request.headers.origin !== origin) { json(response, 403, { message: "只接受编辑器发起的操作。" }); return; }
       const body = await bodyJson(request);
       await serial(async () => {
+        if (route === "api/optimize-description") {
+          const input = z.object({ scope: z.enum(["module", "page", "edge"]), text: z.string().trim().min(1).max(10_000) }).safeParse(body);
+          if (!input.success) throw new McpError("FLOW_INVALID", "描述字段无效。", "填写描述后重试。", input.error.issues.map((issue) => issue.path.join(".")).join(", "));
+          json(response, 200, await optimizeDescription({ config, scope: input.data.scope, text: input.data.text }));
+          return;
+        }
         if (route === "api/load") {
           const input = z.object({ projectUrl: z.string().url() }).safeParse(body);
           if (!input.success) throw new McpError("INVALID_URL", "请输入完整蓝湖项目链接。", "粘贴蓝湖分享或页面 URL。");

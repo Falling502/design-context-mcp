@@ -11,6 +11,11 @@ export interface AppConfig {
   figmaAccessTokenFile?: string;
   mockplusStorageStatePath?: string;
   mockplusStorageStateConfigured?: boolean;
+  aiBaseUrl?: string;
+  aiModel?: string;
+  aiApiKey?: string;
+  aiApiKeyFile?: string;
+  aiTimeoutMs?: number;
   downloadDir: string;
   flowDir: string;
   browserExecutablePath?: string;
@@ -72,6 +77,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ? mockplusSpecificState
       : existsSync(mockplusSpecificState) ? mockplusSpecificState : storageStatePath,
     mockplusStorageStateConfigured: Boolean(get("MOCKPLUS_STORAGE_STATE")),
+    aiBaseUrl: get("LANHU_AI_BASE_URL") || undefined,
+    aiModel: get("LANHU_AI_MODEL") || undefined,
+    aiApiKey: get("LANHU_AI_API_KEY") || undefined,
+    aiApiKeyFile: resolveFromRoot(projectRoot, get("LANHU_AI_API_KEY_FILE"), ".auth/ai-api-key"),
+    aiTimeoutMs: parseNumber(get("LANHU_AI_TIMEOUT_MS"), 30_000, 1_000, 180_000),
     downloadDir: resolveFromRoot(projectRoot, get("LANHU_DOWNLOAD_DIR"), "downloads"),
     flowDir: resolveFromRoot(projectRoot, get("LANHU_FLOW_DIR"), ".lanhu/flows"),
     browserExecutablePath: get("LANHU_BROWSER_EXECUTABLE_PATH") || undefined,

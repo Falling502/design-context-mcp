@@ -47,6 +47,8 @@ describe("local interactive flow editor", () => {
     const { editor, api, config, screenshot } = await fixture();
     const html = await fetch(editor.url);
     expect(await html.text()).toContain("需求与业务逻辑");
+    expect(await (await fetch(editor.url)).text()).toContain("AI 优化");
+    expect(await (await fetch(editor.url)).text()).toContain("optimize-description");
     expect(html.headers.get("content-security-policy")).toContain("script-src 'nonce-");
     const loaded = await api("load", { projectUrl });
     expect(loaded.status).toBe(200);
@@ -107,5 +109,45 @@ describe("local interactive flow editor", () => {
     expect(result.status).toBe(200);
     expect(result.data.context.developmentContext).toContain("先实现登录");
     expect(result.data.flow.nodes).toHaveLength(0);
+  });
+
+  it("optimizes a description without saving the flow", async () => {
+    const upstream = await import("node:http").then(({ createServer }) => new Promise<{ server: import("node:http").Server; url: string }>((resolve) => {
+      const server = createServer((request, response) => {
+        let body = "";
+        request.on("data", (chunk) => { body += chunk; });
+        request.on("end", () => {
+          expect(request.url).toBe("/v1/chat/completions");
+          expect(JSON.parse(body).messages[1].content).toContain("原始描述");
+          response.setHeader("content-type", "application/json");
+          response.end(JSON.stringify({ choices: [{ message: { content: "优化后的模块需求。" } }] }));
+        });
+      });
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        resolve({ server, url: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/v1` });
+      });
+    }));
+    cleanups.push(() => new Promise<void>((resolve, reject) => upstream.server.close((error) => error ? reject(error) : resolve())));
+    const root = await mkdtemp(join(tmpdir(), "lanhu-editor-ai-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const config = { ...loadConfig({ LANHU_PROJECT_ROOT: root }), flowDir: join(root, "flows"), aiBaseUrl: upstream.url, aiModel: "test-model", aiApiKey: "test-key" };
+    const screenshot = vi.fn(() => { throw new Error("Screenshots are forbidden"); });
+    const requestAsset = vi.fn(async () => ({ status: 200, contentType: "image/png", body: png }));
+    const manager = { openPage: vi.fn(async () => ({ url: projectUrl, apiResponses: [
+      { url: "https://lanhuapp.com/api/project/images", status: 200, json: { data: { images: [{ id: "a", name: "首页", url: "https://alipic.lanhuapp.com/a.png" }] } } },
+      { url: "https://lanhuapp.com/api/project/multi_info", status: 200, json: { result: { id: "project-1", name: "Demo" } } },
+    ], close: async () => undefined, screenshot })), requestAsset };
+    const editor = await startFlowEditor({ manager: manager as any, config });
+    cleanups.push(() => editor.close());
+    const api = async (route: string, body: unknown) => {
+      const response = await fetch(new URL(`api/${route}`, editor.url), { method: "POST", headers: { origin: new URL(editor.url).origin, "content-type": "application/json" }, body: JSON.stringify(body) });
+      return { status: response.status, data: await response.json() };
+    };
+    await api("load", { projectUrl });
+    const result = await api("optimize-description", { scope: "module", text: "原始描述" });
+    expect(result.status).toBe(200);
+    expect(result.data).toEqual({ text: "优化后的模块需求。", model: "test-model" });
+    expect((await api("context", { ...draft(), nodes: [], edges: [], description: "原始描述" })).data.developmentContext).toContain("原始描述");
   });
 });

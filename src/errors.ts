@@ -18,7 +18,9 @@ export type ErrorCode =
   | "FLOW_CONFLICT"
   | "FLOW_WRITE_FAILED"
   | "PROVIDER_UNAVAILABLE"
-  | "PROVIDER_MISMATCH";
+  | "PROVIDER_MISMATCH"
+  | "AI_NOT_CONFIGURED"
+  | "AI_UNAVAILABLE";
 
 export class McpError extends Error {
   readonly code: ErrorCode;

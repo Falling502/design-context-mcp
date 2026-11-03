@@ -20,10 +20,31 @@ describe("loadConfig", () => {
     expect(config.figmaStorageStatePath).toContain(".auth");
     expect(config.figmaAccessTokenFile).toContain("figma-api-token");
     expect(config.figmaAccessToken).toBeUndefined();
+    expect(config.aiBaseUrl).toBeUndefined();
+    expect(config.aiModel).toBeUndefined();
+    expect(config.aiApiKey).toBeUndefined();
+    expect(config.aiApiKeyFile).toContain("ai-api-key");
     expect(config.mockplusStorageStatePath).toContain(".auth");
     expect(config.timeoutMs).toBe(4500);
     expect(config.maxDownloadBytes).toBe(1234);
     expect(config.viewport).toEqual({ width: 1600, height: 1000 });
+  });
+
+  it("parses the local OpenAI-compatible description optimizer settings", () => {
+    const config = loadConfig({
+      LANHU_PROJECT_ROOT: "D:/project",
+      LANHU_AI_BASE_URL: "http://127.0.0.1:1234/v1/",
+      LANHU_AI_MODEL: "qwen2.5-coder",
+      LANHU_AI_API_KEY: "local-key",
+      LANHU_AI_API_KEY_FILE: ".auth/custom-ai-key",
+      LANHU_AI_TIMEOUT_MS: "12000",
+    });
+
+    expect(config.aiBaseUrl).toBe("http://127.0.0.1:1234/v1/");
+    expect(config.aiModel).toBe("qwen2.5-coder");
+    expect(config.aiApiKey).toBe("local-key");
+    expect(config.aiApiKeyFile?.replaceAll("\\", "/")).toBe("D:/project/.auth/custom-ai-key");
+    expect(config.aiTimeoutMs).toBe(12000);
   });
 
   it("loads values from a project .env file when using process.env", async () => {
