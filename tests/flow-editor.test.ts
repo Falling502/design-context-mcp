@@ -49,6 +49,7 @@ describe("local interactive flow editor", () => {
     expect(await html.text()).toContain("需求与业务逻辑");
     expect(await (await fetch(editor.url)).text()).toContain("AI 优化");
     expect(await (await fetch(editor.url)).text()).toContain("optimize-description");
+    expect(await (await fetch(editor.url)).text()).toContain("AI 设置");
     expect(html.headers.get("content-security-policy")).toContain("script-src 'nonce-");
     const loaded = await api("load", { projectUrl });
     expect(loaded.status).toBe(200);
@@ -149,5 +150,25 @@ describe("local interactive flow editor", () => {
     expect(result.status).toBe(200);
     expect(result.data).toEqual({ text: "优化后的模块需求。", model: "test-model" });
     expect((await api("context", { ...draft(), nodes: [], edges: [], description: "原始描述" })).data.developmentContext).toContain("原始描述");
+  });
+
+  it("lets a user save AI provider settings without returning the API key", async () => {
+    const { editor, config } = await fixture();
+    const origin = new URL(editor.url).origin;
+    const get = await fetch(new URL("api/ai-settings", editor.url), { headers: { origin } });
+    expect(get.status).toBe(200);
+    expect(await get.json()).toMatchObject({ provider: "custom", baseUrl: "", model: "", apiKeyConfigured: false });
+    const save = await fetch(new URL("api/ai-settings", editor.url), {
+      method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", timeoutMs: 45000, apiKey: "local-secret" }),
+    });
+    expect(save.status).toBe(200);
+    const result = await save.json();
+    expect(result).toMatchObject({ provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", timeoutMs: 45000, apiKeyConfigured: true });
+    expect(result.apiKey).toBeUndefined();
+    expect(config.aiApiKey).toBeUndefined();
+    expect(config.aiBaseUrl).toBe("https://api.deepseek.com/v1");
+    expect(await readFile(config.aiSettingsFile!, "utf8")).not.toContain("local-secret");
+    expect(await readFile(config.aiApiKeyFile!, "utf8")).toBe("local-secret\n");
   });
 });

@@ -27,6 +27,13 @@ function endpointFor(baseUrl: string): string {
   return base.toString();
 }
 
+export function validateAiBaseUrl(value: string): string {
+  const baseUrl = value.trim();
+  if (!baseUrl) throw configurationError("AI 服务地址不能为空。", "填写 OpenAI 兼容服务的基础地址。");
+  endpointFor(baseUrl);
+  return baseUrl.replace(/\/+$/, "");
+}
+
 function readApiKey(config: AiConfig): string | undefined {
   const direct = config.aiApiKey?.trim();
   if (direct) return direct;
@@ -39,6 +46,13 @@ function readApiKey(config: AiConfig): string | undefined {
     if (error instanceof McpError) throw error;
     throw configurationError("AI API 密钥文件不可读。", config.aiApiKeyFile);
   }
+}
+
+export function hasAiApiKey(config: AiConfig): boolean {
+  if (config.aiApiKey?.trim()) return true;
+  if (!config.aiApiKeyFile || !existsSync(config.aiApiKeyFile)) return false;
+  try { return Boolean(readFileSync(config.aiApiKeyFile, "utf8").trim()); }
+  catch { return false; }
 }
 
 function contentText(value: unknown): string {

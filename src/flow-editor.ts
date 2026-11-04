@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { z } from "zod";
 import type { BrowserManager } from "./browser.js";
 import { optimizeDescription } from "./ai.js";
+import { aiSettingsFromConfig, persistAiSettings } from "./ai-settings.js";
 import type { AppConfig } from "./config.js";
 import { editorHtml } from "./editor-ui.js";
 import { errorToJson, McpError } from "./errors.js";
@@ -26,6 +27,13 @@ const draftSchema = z.object({
     id: z.string().min(1).max(200), fromPageId: z.string().min(1), toPageId: z.string().min(1),
     label: z.string().max(200).default(""), condition: z.string().max(1_000).default(""), description: text,
   })).max(2_000),
+});
+const aiSettingsSchema = z.object({
+  provider: z.string().trim().max(40).default("custom"),
+  baseUrl: z.string().trim().max(500).default(""),
+  model: z.string().trim().max(200).default(""),
+  timeoutMs: z.number().int().min(1_000).max(180_000).default(30_000),
+  apiKey: z.string().max(1_000).optional(),
 });
 type Draft = z.infer<typeof draftSchema>;
 type VerifiedImage = { body: Buffer; mimeType: string; check: Omit<ThumbnailInfo, "contentIndex"> };
@@ -146,9 +154,18 @@ export async function startFlowEditor(options: { manager: BrowserManager; config
         response.writeHead(200, { "content-type": image.mimeType, "content-length": image.body.length });
         response.end(image.body); return;
       }
+      if (request.method === "GET" && route === "api/ai-settings") {
+        json(response, 200, aiSettingsFromConfig(config)); return;
+      }
       if (request.method !== "POST" || request.headers.origin !== origin) { json(response, 403, { message: "只接受编辑器发起的操作。" }); return; }
       const body = await bodyJson(request);
       await serial(async () => {
+        if (route === "api/ai-settings") {
+          const input = aiSettingsSchema.safeParse(body);
+          if (!input.success) throw new McpError("AI_NOT_CONFIGURED", "AI 配置字段无效。", "检查接口地址、模型和超时时间后重试。", input.error.issues.map((issue) => issue.path.join(".")).join(", "));
+          json(response, 200, await persistAiSettings(config, input.data));
+          return;
+        }
         if (route === "api/optimize-description") {
           const input = z.object({ scope: z.enum(["module", "page", "edge"]), text: z.string().trim().min(1).max(10_000) }).safeParse(body);
           if (!input.success) throw new McpError("FLOW_INVALID", "描述字段无效。", "填写描述后重试。", input.error.issues.map((issue) => issue.path.join(".")).join(", "));

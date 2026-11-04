@@ -146,7 +146,7 @@ MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`�
 
 `lanhu_open_flow_editor` 打开本机交互画布：从左侧目录拖入页面原图、拖拽连接点画线或用连线模式点选页面，并填写模块需求、页面说明和跳转条件。保存前会重新下载校验所有节点原图，再检查流程修订号与写锁。
 
-编辑器的模块、页面和连线说明旁都有 `AI 优化`。它调用本机配置的 OpenAI 兼容 Chat Completions 服务，只整理当前文本框内容，不新增事实，也不会自动保存；返回失败时原文保持不变。配置缺失会明确提示，不会伪造优化结果：
+编辑器的模块、页面和连线说明旁都有 `AI 优化`。点击右上角 `AI 设置`，其他使用者可以选择 OpenAI、DeepSeek、Moonshot、Ollama、LM Studio 或自定义 OpenAI 兼容接口，再填写接口地址、模型和可选密钥。它只整理当前文本框内容，不新增事实，也不会自动保存；返回失败时原文保持不变。配置缺失会明确提示，不会伪造优化结果：
 
 ```dotenv
 LANHU_AI_BASE_URL=http://127.0.0.1:1234/v1
@@ -155,7 +155,7 @@ LANHU_AI_API_KEY_FILE=.auth/ai-api-key
 LANHU_AI_TIMEOUT_MS=30000
 ```
 
-API 密钥只从本机 `.auth/ai-api-key`（或 `LANHU_AI_API_KEY`）读取，流程文件不会写入密钥。服务端应兼容 `POST /chat/completions`，返回 `choices[0].message.content`；本地 Ollama、LM Studio、vLLM 或代理服务均可按其兼容地址配置。
+通过界面保存的地址和模型写入本机 `.auth/ai-settings.json`，密钥只写入 `.auth/ai-api-key`，流程文件不会写入密钥。环境变量优先于界面保存值。服务端应兼容 `POST /chat/completions`，返回 `choices[0].message.content`；本地 Ollama、LM Studio、vLLM 或代理服务均可按其兼容地址配置。
 
 `lanhu_list_elements` 列出蓝湖标注页图层 ID、顺序、视口坐标和 `isSlice`；`lanhu_inspect_element` 通过图层 ID 或坐标选择元素，读取右侧真实字体、尺寸、颜色、字距和文本，也可点击右侧字段复制并核验剪贴板。面板行为空时，工具会读取同一标注面板提供的 CSS 代码块补齐真实 CSS 值，不会推测默认字体或间距。对于切图/图片层，结果还包含蓝湖提供的 `slice.previewUrl`、切图名称、格式、平台、压缩设置和每个导出倍率的真实尺寸；把 `slice.previewUrl` 传给 `lanhu_download_asset` 下载原始切图，再按图层 `index`、位置、尺寸和透明度叠放。缺失值不推测，不使用截图 OCR 或整页原图替代切图。
 
@@ -208,9 +208,11 @@ Figma 官方 API 模式将 CANVAS/SECTION/GROUP 保留为分组，只把 Canvas 
 | `LANHU_DEFAULT_VIEWPORT_WIDTH` | `1440` | 默认视口宽度 |
 | `LANHU_DEFAULT_VIEWPORT_HEIGHT` | `900` | 默认视口高度 |
 | `LANHU_AI_BASE_URL` | 无 | 本机 OpenAI 兼容服务地址，例如 `http://127.0.0.1:1234/v1` |
+| `LANHU_AI_PROVIDER` | `custom` | 设置页中的服务类型标识 |
 | `LANHU_AI_MODEL` | 无 | 发送给兼容服务的模型名 |
 | `LANHU_AI_API_KEY_FILE` | `.auth/ai-api-key` | 本机 AI API 密钥文件；本地无鉴权服务可省略 |
 | `LANHU_AI_API_KEY` | 无 | 可选本机环境变量；优先于密钥文件，不要提交到版本库 |
+| `LANHU_AI_SETTINGS_FILE` | `.auth/ai-settings.json` | 设置页保存的接口和模型配置文件 |
 | `LANHU_AI_TIMEOUT_MS` | `30000` | AI 优化请求超时 |
 
 工具只接受 HTTPS 蓝湖、Figma、Mockplus 主域/子域页面；下载资源只接受对应平台 CDN 和对象存储 allowlist。输入外部 URL、内网地址或越界文件名会返回结构化错误。

@@ -47,6 +47,21 @@ describe("loadConfig", () => {
     expect(config.aiTimeoutMs).toBe(12000);
   });
 
+  it("loads persisted AI settings when environment values are absent", async () => {
+    const root = await mkdtemp(join(tmpdir(), "lanhu-mcp-ai-settings-"));
+    await mkdir(join(root, ".auth"), { recursive: true });
+    await writeFile(join(root, ".auth", "ai-settings.json"), JSON.stringify({ provider: "deepseek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", timeoutMs: 45000 }), "utf8");
+    try {
+      const config = loadConfig({ LANHU_PROJECT_ROOT: root });
+      expect(config.aiProvider).toBe("deepseek");
+      expect(config.aiBaseUrl).toBe("https://api.deepseek.com/v1");
+      expect(config.aiModel).toBe("deepseek-chat");
+      expect(config.aiTimeoutMs).toBe(45000);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("loads values from a project .env file when using process.env", async () => {
     const root = await mkdtemp(join(tmpdir(), "lanhu-mcp-config-"));
     await writeFile(join(root, ".env"), "LANHU_HEADLESS=false\nLANHU_TIMEOUT_MS=7000\n", "utf8");
