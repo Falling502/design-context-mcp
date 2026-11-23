@@ -26,6 +26,12 @@ export interface LoadedPage {
   performanceUrls: string[];
   responses: AssetResponseRecord[];
   apiResponses: ApiJsonResponse[];
+  designContext?: {
+    source: "figma-official-api";
+    selectedNodeId: string | null;
+    selectedNode: unknown;
+    selectedNodeImage?: { nodeId: string; sourceUrl: string };
+  };
   assetMimeTypes?: Record<string, string>;
   listElements(limit?: number, offset?: number): ReturnType<typeof listElements>;
   inspectElement(input: ElementTarget): ReturnType<typeof inspectElement>;
@@ -44,6 +50,7 @@ export interface BrowserManager {
 export interface BrowserPageOptions {
   viewport?: { width: number; height: number };
   waitForProjectNavigation?: boolean;
+  figma?: { images?: "all" | "selected" | "none"; nodeContent?: boolean };
 }
 
 type ResponseLike = Pick<APIResponse, "headers" | "status" | "url">;
@@ -67,14 +74,6 @@ function responseRecord(response: ResponseLike): AssetResponseRecord {
     contentType: headers["content-type"],
     bytes,
   };
-}
-
-function figmaFileKey(rawUrl: string): string | undefined {
-  try {
-    return new URL(rawUrl).pathname.match(/\/design\/([^/]+)/)?.[1];
-  } catch {
-    return undefined;
-  }
 }
 
 async function readPageData(page: Page, config: AppConfig, responses: AssetResponseRecord[], apiResponses: ApiJsonResponse[]): Promise<Omit<LoadedPage, "screenshot" | "close" | "listElements" | "inspectElement" | "inspectElements">> {
@@ -116,8 +115,11 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     return config.storageStatePath;
   };
 
-  const ensure = async (rawUrl?: string, forceBrowser = false): Promise<void> => {
-    if (!forceBrowser && rawUrl && detectProvider(rawUrl) === "figma" && figmaApi.available()) return;
+  const ensure = async (rawUrl?: string): Promise<void> => {
+    if (rawUrl && detectProvider(rawUrl) === "figma") {
+      if (figmaApi.available()) return;
+      throw new McpError("AUTH_REQUIRED", "Figma 网页通道已停用，请配置官方 API 令牌。", "仅在本机设置 FIGMA_ACCESS_TOKEN_FILE；不会重新使用已返回 403 的网页通道。");
+    }
     const storageStatePath = storageStateFor(rawUrl);
     if (!existsSync(storageStatePath)) {
       throw new McpError("AUTH_REQUIRED", "没有找到设计平台登录态。", "先运行 npm run auth 完成浏览器登录并保存对应平台会话。");
@@ -157,25 +159,11 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     const provider = detectProvider(rawUrl);
     if (!provider) throw new McpError("INVALID_URL", "页面 URL 不属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 的 HTTPS 页面链接。");
     const url = normalizeProviderUrl(provider, rawUrl).toString();
-    if (provider === "figma" && figmaApi.available()) {
-      try {
-        return await figmaApi.openPage(url, options?.viewport);
-      } catch (error) {
-        // The official API is preferred, but a rate-limited or unavailable API
-        // must not prevent a user who already logged in through the browser
-        // from reading the same file. Keep semantic errors such as a missing
-        // node on the API path so they remain actionable and deterministic.
-        const fallbackState = storageStateFor(url);
-        const canUseBrowser = error instanceof McpError
-          && ["PROVIDER_UNAVAILABLE", "AUTH_REQUIRED"].includes(error.code)
-          && existsSync(fallbackState);
-        if (!canUseBrowser) {
-          if (config.figmaStorageStateConfigured && !existsSync(fallbackState)) {
-            throw new McpError("AUTH_REQUIRED", "Figma API 不可用，且显式配置的浏览器登录态不存在。", "检查 FIGMA_STORAGE_STATE 路径，或先运行 npm run auth 保存 Figma 会话。", fallbackState);
-          }
-          throw error;
-        }
-      }
+    if (provider === "figma") {
+      // The web channel has returned 403 and was explicitly retired. Surface
+      // API errors/cooldowns directly; never reopen it as an automatic fallback.
+      await ensure(url);
+      return figmaApi.openPage(url, options?.viewport, options?.figma);
     }
     const storageStatePath = storageStateFor(url);
     const previous = pageQueue;
@@ -184,7 +172,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     await previous;
     let page: Page;
     try {
-      await ensure(url, provider === "figma" && figmaApi.available());
+      await ensure(url);
       page = sharedPages.get(storageStatePath)!;
       if (!page || page.isClosed()) {
         page = await contexts.get(storageStatePath)!.newPage();
@@ -238,20 +226,6 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
       const apiResponses = capturedApiResponses.length > 0
         ? capturedApiResponses
         : navigationApiCache.get(navigationCacheKey) || [];
-      if (provider === "figma") {
-        const fileKey = figmaFileKey(url);
-        if (fileKey) {
-          try {
-            const metadataUrl = new URL(`/api/files/${encodeURIComponent(fileKey)}`, url).toString();
-            const metadataResponse = await contexts.get(storageStateFor(url))!.request.get(metadataUrl, { timeout: config.timeoutMs });
-            if (metadataResponse.status() >= 200 && metadataResponse.status() < 300) {
-              apiResponses.push({ url: metadataUrl, status: metadataResponse.status(), contentType: metadataResponse.headers()["content-type"], json: await metadataResponse.json() });
-            }
-          } catch {
-            // Figma's metadata endpoint is optional; the page and asset probes can still continue.
-          }
-        }
-      }
       const data = await readPageData(page, config, responseRecords, apiResponses);
       let released = false;
       return {
@@ -285,9 +259,8 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     await ensure(referer);
     let response: APIResponse;
     try {
-      // If a Figma page fell back to the logged-in browser, keep its cookies
-      // for CDN requests too. Pure API mode has no browser context and uses
-      // the token-free API request context as before.
+      // Figma CDN requests use a token-free API context. Lanhu and Mockplus
+      // retain their shared browser request contexts and cookies.
       const browserRequest = contexts.get(storageStateFor(referer))?.request;
       const context = browserRequest || (provider === "figma" && figmaApi.available() ? await getApiContext() : undefined);
       if (!context) throw new Error("设计平台资源请求上下文不可用");

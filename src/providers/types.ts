@@ -22,6 +22,7 @@ export interface DesignPage {
   height?: number;
   groupPath: string[];
   selected: boolean;
+  visible?: boolean;
   warnings?: string[];
 }
 

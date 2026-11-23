@@ -56,6 +56,7 @@ function pageFromNode(node: RecordValue, sourceUrl: string, fileKey: string, sel
     ...(bounds && number(bounds.width) !== undefined ? { width: number(bounds.width) } : {}),
     ...(bounds && number(bounds.height) !== undefined ? { height: number(bounds.height) } : {}),
     groupPath: [], selected: id === selectedId,
+    ...(typeof node.visible === "boolean" ? { visible: node.visible } : {}),
   };
 }
 
@@ -100,14 +101,14 @@ export function extractFigmaSidebar(input: { page: LoadedPage; includeThumbnails
       documentFound = true;
       for (const child of Array.isArray(document.children) ? document.children : []) walk(record(child) || {}, [], undefined, true);
       const selected = routeInfo.nodeId ? findFigmaNode(document, routeInfo.nodeId) : undefined;
-      if (selected) add(selected, []);
+      if (selected && !["DOCUMENT", "CANVAS", "SECTION", "GROUP"].includes(String(selected.type))) add(selected, []);
     }
     // Only an exact per-node mapping may supply an export. File covers are never used.
     for (const [id, url] of Object.entries(record(root?.images) || {})) {
       if (text(url)) images.set(id, text(url)!);
     }
     const selected = record(record(record(root?.nodes)?.[routeInfo.nodeId || ""])?.document);
-    if (selected && text(selected.id) === routeInfo.nodeId) add(selected, []);
+    if (selected && text(selected.id) === routeInfo.nodeId && !["DOCUMENT", "CANVAS", "SECTION", "GROUP"].includes(String(selected.type))) add(selected, []);
   }
   const resultPages = [...pages.values()].map((page) => {
     const thumbnailUrl = images.get(page.id) || page.thumbnailUrl;

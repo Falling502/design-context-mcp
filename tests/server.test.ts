@@ -30,6 +30,50 @@ const fakePage = {
 };
 
 describe("MCP server", () => {
+  it("exports a single original, validates the bytes and saves the identical image", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "design-export-test-"));
+    try {
+      const openPage = vi.fn(async () => fakePage);
+      const requestAsset = vi.fn(async () => ({ status: 200, contentType: "image/png", body: png }));
+      const server = createMcpServer({ config: { downloadDir: folder, maxDownloadBytes: 1000 } as any, manager: { openPage, requestAsset } as any });
+      const result = await (server as any)._registeredTools.design_export_page.handler({ url: fakePage.url, provider: "lanhu", pageId: "page-a" }, {});
+      expect(result.isError).not.toBe(true);
+      const saved = JSON.parse(result.content[0].text);
+      expect(saved.pageId).toBe("page-a");
+      expect(saved.sha256).toBe(createHash("sha256").update(png).digest("hex"));
+      expect(await readFile(saved.path)).toEqual(png);
+      expect(result.content[saved.contentIndex].data).toBe(png.toString("base64"));
+      expect(requestAsset).toHaveBeenCalledTimes(1);
+      expect(openPage).toHaveBeenCalledWith(fakePage.url, { figma: { images: "selected", nodeContent: false } });
+    } finally { await rm(folder, { recursive: true, force: true }); }
+  });
+
+  it("does not write an export when the platform returns invalid image bytes", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "design-export-invalid-"));
+    try {
+      const server = createMcpServer({ config: { downloadDir: folder, maxDownloadBytes: 1000 } as any, manager: { openPage: async () => fakePage, requestAsset: async () => ({ status: 200, contentType: "image/png", body: Buffer.from("not an image") }) } as any });
+      const result = await (server as any)._registeredTools.design_export_page.handler({ url: fakePage.url, provider: "lanhu", pageId: "page-a" }, {});
+      expect(result.isError).toBe(true);
+      expect(await readdir(folder)).toEqual([]);
+    } finally { await rm(folder, { recursive: true, force: true }); }
+  });
+  it("returns full structured Figma context when the text summary is truncated", async () => {
+    const designContext = { source: "figma-official-api" as const, selectedNodeId: "12:34", selectedNode: {
+      id: "12:34", type: "FRAME", children: [{ id: "12:35", type: "TEXT", characters: "Keep  two spaces\nand a new line", style: { fontFamily: "Inter", fontSize: 24 } }],
+    } };
+    const server = createMcpServer({ manager: { openPage: async () => ({ ...fakePage,
+      url: "https://www.figma.com/design/file-123/Test?node-id=12-34",
+      text: JSON.stringify(designContext), designContext,
+    }) } as any });
+    const result = await (server as any)._registeredTools.design_read_page.handler({
+      url: "https://www.figma.com/design/file-123/Test?node-id=12-34", provider: "figma", includeAssets: false, maxTextLength: 20,
+    }, {});
+    const data = JSON.parse(result.content[0].text);
+    expect(data.designContext).toEqual({ ...designContext, contentComplete: true });
+    expect(data.text.length).toBeLessThanOrEqual(20);
+    expect(data.warnings).toEqual(expect.arrayContaining([expect.stringContaining("designContext.selectedNode")]));
+  });
+
   it("registers the page and asset tools", () => {
     const server = createMcpServer({
       manager: {} as any,

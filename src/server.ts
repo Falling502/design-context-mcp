@@ -15,6 +15,8 @@ import { assertTrustedPageUrl } from "./security.js";
 import type { AssetKind, PageSummary, SidebarPage, SidebarSummary } from "./types.js";
 import { assertProviderUrl, detectProvider, getProvider } from "./providers/registry.js";
 import type { DesignPage, DesignProviderId, DesignSidebar } from "./providers/types.js";
+import { figmaRoute } from "./providers/figma.js";
+import { deliverDesignContext } from "./design-context.js";
 import { flowThumbnailContent, verifyExtractedThumbnails, type ImageContent, type ThumbnailContentResult, type ThumbnailPage } from "./flow-images.js";
 
 export interface ServerDependencies {
@@ -22,7 +24,7 @@ export interface ServerDependencies {
   config?: AppConfig;
 }
 
-const pageUrlSchema = z.string().url().describe("蓝湖分享或页面 URL");
+const pageUrlSchema = z.string().url().describe("Lanhu、Figma 或 Mockplus 页面 URL");
 const assetKinds = z.enum(["image", "svg", "font", "background", "other"]);
 
 function textContent(value: unknown): { type: "text"; text: string } {
@@ -536,7 +538,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
       ? await verifyExtractedThumbnails(manager, sidebar.pages, sidebar.sourceUrl, config.maxDownloadBytes)
       : undefined;
     return { content: [textContent({ ...sidebar, ...(thumbnailChecks ? { thumbnailChecks } : {}) })] };
-  })));
+  }, { figma: { images: includeThumbnails === false ? "none" : "all", nodeContent: false } })));
 
   server.registerTool("design_read_page", {
     title: "读取设计平台页面",
@@ -549,8 +551,40 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     },
   }, async ({ url, provider, includeAssets, maxTextLength }) => safely(async () => withPage(manager, url, async (page) => {
     const resolved = resolveProvider(url, provider);
-    return { content: [textContent({ provider: resolved, ...readSummary(page, includeAssets, true, maxTextLength) })] };
-  })));
+    const summary = readSummary(page, includeAssets, true, maxTextLength);
+    const designContext = await deliverDesignContext(page, config.projectRoot);
+    if (page.designContext && summary.text.length < page.text.replace(/\s+/g, " ").trim().length) {
+      summary.warnings.push(designContext && !designContext.contentComplete ? "节点超过消息大小限制；完整原始图层保存在 designContext.fullNodeFile，可通过子节点 URL 分开读取。" : "文本摘要已截断；完整 Figma 节点见 designContext.selectedNode，包含原始文字、样式和子图层。");
+    }
+    const selected = page.designContext?.selectedNodeImage;
+    const imageChecks = selected ? await verifyExtractedThumbnails(manager, [{ id: selected.nodeId, name: selected.nodeId, pageUrl: url, thumbnailUrl: selected.sourceUrl }], url, config.maxDownloadBytes) : undefined;
+    return { content: [textContent({ provider: resolved, ...summary, ...(designContext ? { designContext } : {}), ...(imageChecks ? { imageChecks } : {}) })] };
+  }, { figma: { images: includeAssets === false ? "none" : "selected", nodeContent: true } })));
+
+  server.registerTool("design_export_page", {
+    title: "单独导出页面原图",
+    description: "按链接中的精确节点单独导出并下载平台原图，不触发全文件导出。返回原图、文件路径和 SHA-256；隐藏、缺图或下载失败明确报错，禁止截图替代。",
+    inputSchema: {
+      url: pageUrlSchema,
+      provider: providerSchema,
+      pageId: z.string().min(1).optional().describe("蓝湖/摹客可指定页面 ID；Figma 使用 URL 中的 node-id"),
+      filename: z.string().max(200).optional(),
+      overwrite: z.boolean().default(false),
+    },
+  }, async ({ url, provider, pageId, filename, overwrite }) => safely(async () => withPage(manager, url, async (page) => {
+    const resolved = resolveProvider(url, provider);
+    const sidebar = designSidebarForPage(page, url, resolved);
+    const id = pageId || (resolved === "figma" ? figmaRoute(url).nodeId : sidebar.activePageId);
+    if (!id) throw new McpError("PAGE_NOT_FOUND", "请先选择要导出的页面。", "Figma 链接应包含画板 node-id；蓝湖/摹客可提供 pageId。");
+    if (resolved === "figma" && id !== figmaRoute(url).nodeId) throw new McpError("INVALID_URL", "pageId 与链接中的 Figma node-id 不一致。", "使用目标画板的准确链接，不会导出其他节点。");
+    const selected = sidebar.pages.find((item) => item.id === id);
+    if (!selected) throw new McpError("PAGE_NOT_FOUND", `节点 ${id} 不是可导出的页面。`, "请在目录中选择具体画板，画布和分组不会冒充页面。");
+    const verified = await flowThumbnailContent(manager, [selected], url, config.maxDownloadBytes);
+    const original = verified.content[0];
+    const body = Buffer.from(original.data, "base64");
+    const asset = await downloadAsset({ manager: { requestAsset: async () => ({ status: 200, contentType: original.mimeType, body }) }, pageUrl: url, assetUrl: selected.thumbnailUrl!, filename: filename || `${resolved}-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`, overwrite, config });
+    return { content: [textContent({ provider: resolved, pageId: id, name: selected.name, ...asset, contentIndex: 1, source: "platform-original" }), original] };
+  }, { figma: { images: "selected", nodeContent: false } })));
 
   server.registerTool("design_capture_page", {
     title: "截取设计平台页面",

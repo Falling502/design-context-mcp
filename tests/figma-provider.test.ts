@@ -9,6 +9,17 @@ function page(apiResponses: any[] = []): any {
 }
 
 describe("Figma provider", () => {
+  it("keeps a selected Canvas as a group and exposes hidden screen status without dropping it", () => {
+    const loaded = page([{ json: { document: { children: [{ id: "0:1", type: "CANVAS", name: "Page 1", children: [
+      { id: "1:2", type: "FRAME", name: "Hidden", visible: false },
+      { id: "3:4", type: "FRAME", name: "Visible" },
+    ] }] } } }]);
+    loaded.url = "https://www.figma.com/design/file-123/Coffee?node-id=0-1";
+    const sidebar = extractFigmaSidebar({ page: loaded, includeThumbnails: false });
+    expect(sidebar.pages.map(p => p.id)).toEqual(["1:2", "3:4"]);
+    expect(sidebar.pages[0]).toMatchObject({ visible: false });
+    expect(sidebar.groups[0]).toMatchObject({ id: "0:1", pageIds: ["1:2", "3:4"] });
+  });
   it("maps canvases to groups and their actual frames to selectable pages", () => {
     const result = extractFigmaSidebar({ page: page([{ url: "https://www.figma.com/api/file/file-123", status: 200, json: { document: { children: [
       { id: "0:0", name: "首页", type: "CANVAS", children: [

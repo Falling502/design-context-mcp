@@ -79,7 +79,7 @@ describe("BrowserManager", () => {
     await expect(manager.ensure()).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
   });
 
-  it("falls back to the logged-in Figma browser session during an API cooldown", async () => {
+  it("honors the API cooldown without reopening the retired Figma browser channel", async () => {
     const fixture = await browserFixture();
     const root = await mkdtemp(join(tmpdir(), "lanhu-figma-fallback-"));
     temporaryDirectories.push(root);
@@ -90,15 +90,12 @@ describe("BrowserManager", () => {
     const apiContext = { get: vi.fn(async () => apiResponse), dispose: vi.fn(async () => undefined) };
     vi.spyOn(request, "newContext").mockResolvedValue(apiContext as any);
     const manager = createBrowserManager(config);
-    const loaded = await manager.openPage("https://www.figma.com/design/file-key/Coffee?node-id=1-2");
-    expect(loaded.url).toContain("figma.com/design/file-key");
+    const url = "https://www.figma.com/design/file-key/Coffee?node-id=1-2";
+    await expect(manager.openPage(url)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE", message: expect.stringContaining("速率限制") });
+    await expect(manager.openPage(url)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
     expect(apiContext.get).toHaveBeenCalledTimes(1);
-    expect(fixture.launch).toHaveBeenCalledTimes(1);
-    const browserAssetCalls = fixture.context.request.get.mock.calls.length;
-    await manager.requestAsset("https://s3-alpha.figma.com/selected.png", loaded.url);
-    expect(fixture.context.request.get).toHaveBeenCalledTimes(browserAssetCalls + 1);
-    expect(apiContext.get).toHaveBeenCalledTimes(1);
-    await loaded.close();
+    expect(fixture.launch).not.toHaveBeenCalled();
+    expect(fixture.page.goto).not.toHaveBeenCalled();
     await manager.close();
   });
 
@@ -110,8 +107,18 @@ describe("BrowserManager", () => {
     const apiContext = { get: vi.fn(async () => apiResponse), dispose: vi.fn(async () => undefined) };
     vi.spyOn(request, "newContext").mockResolvedValue(apiContext as any);
     const manager = createBrowserManager(config);
-    await expect(manager.openPage("https://www.figma.com/design/file-key/Coffee?node-id=1-2")).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+    await expect(manager.openPage("https://www.figma.com/design/file-key/Coffee?node-id=1-2")).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
     expect(fixture.launch).not.toHaveBeenCalled();
+    await manager.close();
+  });
+
+  it("does not reopen the Figma browser channel when no API credential is configured", async () => {
+    const fixture = await browserFixture();
+    const settings = loadConfig({ LANHU_PROJECT_ROOT: fixture.root, FIGMA_STORAGE_STATE: join(fixture.root, "session.json") });
+    const manager = createBrowserManager(settings);
+    await expect(manager.openPage("https://www.figma.com/design/file-key/Test?node-id=1-2")).rejects.toMatchObject({ code: "AUTH_REQUIRED", recovery: expect.stringContaining("403") });
+    expect(fixture.launch).not.toHaveBeenCalled();
+    expect(fixture.page.goto).not.toHaveBeenCalled();
     await manager.close();
   });
 

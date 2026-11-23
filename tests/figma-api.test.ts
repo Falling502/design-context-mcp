@@ -5,10 +5,18 @@ import { createFigmaApiClient } from "../src/providers/figma-api.js";
 import { extractFigmaSidebar } from "../src/providers/figma.js";
 import { loadConfig } from "../src/config.js";
 import { extractAssets } from "../src/assets.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const url = "https://www.figma.com/design/test-file/Test?node-id=12-34";
 const assetUrl = "https://figma-alpha-api.s3.us-west-2.amazonaws.com/images/selected";
-const config = () => loadConfig({ LANHU_PROJECT_ROOT: "D:/missing", FIGMA_ACCESS_TOKEN: "test-only-token" });
+const roots: string[] = [];
+const config = () => {
+  const root = mkdtempSync(join(tmpdir(), "figma-api-test-"));
+  roots.push(root);
+  return loadConfig({ LANHU_PROJECT_ROOT: root, FIGMA_ACCESS_TOKEN: "test-only-token" });
+};
 const file = { name: "Actual file", document: { children: [
   { id: "0:1", name: "Page 1", type: "CANVAS", children: [{ id: "1:2", name: "Home", type: "FRAME" }] },
 ] } };
@@ -27,9 +35,62 @@ function transport(options: { selected?: unknown; exports?: unknown; status?: nu
   }), dispose: vi.fn(async () => undefined) };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("Figma official API", () => {
+  it("discovers the directory without exporting images or fetching the full Canvas", async () => {
+    const context = transport();
+    const api = createFigmaApiClient(config(), async () => context as any);
+    const page = await api.openPage(url.replace("12-34", "0-1"), undefined, { images: "none", nodeContent: false });
+    expect(context.get).toHaveBeenCalledTimes(1);
+    expect(extractFigmaSidebar({ page, includeThumbnails: false }).pages.map(p => p.id)).toEqual(["1:2"]);
+  });
+
+  it("exports only the exact chosen node, independently of other hidden frames", async () => {
+    const context = transport();
+    const api = createFigmaApiClient(config(), async () => context as any);
+    await api.openPage(url, undefined, { images: "selected", nodeContent: false });
+    const exportRequests = context.get.mock.calls.filter(([raw]) => new URL(raw).pathname.startsWith("/v1/images/"));
+    expect(exportRequests).toHaveLength(1);
+    expect(new URL(exportRequests[0][0]).searchParams.get("ids")).toBe("12:34");
+    expect(new URL(exportRequests[0][0]).searchParams.get("scale")).toBe("1");
+  });
+
+  it("reuses the real per-node export response when later building a full sidebar", async () => {
+    const context = transport();
+    const api = createFigmaApiClient(config(), async () => context as any);
+    await api.openPage(url, undefined, { images: "selected" });
+    const all = await api.openPage(url, undefined, { images: "all" });
+    const requests = context.get.mock.calls.filter(([raw]) => new URL(raw).pathname.startsWith("/v1/images/"));
+    expect(requests.map(([raw]) => new URL(raw).searchParams.get("ids"))).toEqual(["12:34", "1:2"]);
+    expect(extractFigmaSidebar({ page: all }).pages.find(p => p.id === "12:34")?.thumbnailUrl).toBe(assetUrl);
+  });
+
+  it("fetches full descendants when the selected node is a shallow Canvas", async () => {
+    const fullCanvas = { id: "0:1", type: "CANVAS", children: [{ id: "1:2", type: "FRAME", children: [{ id: "1:3", type: "TEXT", characters: "Title", style: { fontFamily: "Inter" } }] }] };
+    const context = transport({ selected: { nodes: { "0:1": { document: fullCanvas } } } });
+    const api = createFigmaApiClient(config(), async () => context as any);
+    const page = await api.openPage(url.replace("12-34", "0-1"), undefined, { images: "selected" });
+    expect(page.designContext?.selectedNode).toEqual(fullCanvas);
+    expect(context.get.mock.calls.filter(([raw]) => new URL(raw).pathname.startsWith("/v1/images/"))).toHaveLength(0);
+    expect(extractFigmaSidebar({ page }).pages.map(p => p.id)).not.toContain("0:1");
+  });
+
+  it("rejects a null exact-node export rather than returning another node's image", async () => {
+    const context = transport({ exports: { images: { "12:34": null, "1:2": assetUrl } } });
+    const api = createFigmaApiClient(config(), async () => context as any);
+    await expect(api.openPage(url, undefined, { images: "selected" })).rejects.toMatchObject({ code: "THUMBNAIL_UNAVAILABLE" });
+  });
+
+  it("honors a persisted cooldown after recreating the API client", async () => {
+    const settings = config();
+    const context = transport({ status: 429 });
+    const first = createFigmaApiClient(settings, async () => context as any);
+    await expect(first.openPage(url)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    const restarted = createFigmaApiClient(settings, async () => context as any);
+    await expect(restarted.openPage(url)).rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+    expect(context.get).toHaveBeenCalledTimes(1);
+  });
   it("reads real groups, verifies the URL node and maps exact exports, caching repeated requests", async () => {
     const context = transport();
     const api = createFigmaApiClient(config(), async () => context as any);
@@ -38,6 +99,7 @@ describe("Figma official API", () => {
     const sidebar = extractFigmaSidebar({ page: first });
     expect(sidebar.project.name).toBe("Actual file");
     expect(sidebar.pages.find((item) => item.id === "12:34")).toMatchObject({ selected: true, thumbnailUrl: assetUrl });
+    expect(first.designContext?.selectedNodeImage).toEqual({ nodeId: "12:34", sourceUrl: assetUrl });
     await api.openPage(url);
     expect(context.get).toHaveBeenCalledTimes(3);
     const fileRequest = (context.get.mock.calls as any[]).find(([rawUrl]) => new URL(rawUrl).pathname === "/v1/files/test-file");
@@ -73,9 +135,9 @@ describe("Figma official API", () => {
     expect(context.get.mock.calls.some(([rawUrl]) => new URL(rawUrl).pathname.endsWith("/nodes"))).toBe(false);
   });
 
-  it("fetches the selected node tree when the shallow file response has no children", async () => {
+  it.each([undefined, []])("fetches a full node tree when the depth-limited result has children %j", async (children) => {
     const shallowFile = { name: "File", document: { children: [{ id: "0:1", name: "Page", type: "CANVAS", children: [
-      { id: "12:34", name: "Home", type: "FRAME" },
+      { id: "12:34", name: "Home", type: "FRAME", children },
     ] }] } };
     const context = transport({ selected: { nodes: { "12:34": { document: { id: "12:34", name: "Home", type: "FRAME", children: [
       { id: "12:35", name: "Title", type: "TEXT", style: { fontFamily: "Inter", fontSize: 24 } },
@@ -86,13 +148,32 @@ describe("Figma official API", () => {
     const page = await api.openPage(url);
     expect(context.get.mock.calls.some(([rawUrl]) => new URL(rawUrl).pathname.endsWith("/nodes"))).toBe(true);
     expect(page.text).toContain("Inter");
+    expect(page.designContext).toMatchObject({ source: "figma-official-api", selectedNodeId: "12:34", selectedNode: {
+      id: "12:34", children: [{ id: "12:35", style: { fontFamily: "Inter", fontSize: 24 } }],
+    } });
+  });
+
+  it("caches the complete response when a depth-limited frame is genuinely empty", async () => {
+    const context = transport({ selected: { nodes: { "12:34": { document: { id: "12:34", name: "Empty frame", type: "FRAME", children: [] } } } } });
+    const original = context.get.getMockImplementation()!;
+    const shallow = { document: { children: [{ id: "0:1", type: "CANVAS", children: [
+      { id: "12:34", type: "FRAME", children: [] },
+    ] }] } };
+    context.get.mockImplementation(async (rawUrl) => new URL(rawUrl).pathname === "/v1/files/test-file" ? response(shallow) : original(rawUrl));
+    const api = createFigmaApiClient(config(), async () => context as any);
+    const first = await api.openPage(url);
+    expect(JSON.parse(first.text).selectedNode).toMatchObject({ id: "12:34", name: "Empty frame", children: [] });
+    await api.openPage(url);
+    expect(context.get.mock.calls.filter(([rawUrl]) => new URL(rawUrl).pathname.endsWith("/nodes"))).toHaveLength(1);
   });
 
   it("keeps a null export missing, rather than using another node's image", async () => {
     const context = transport({ exports: { images: { "12:34": null, "1:2": "https://s3-alpha.figma.com/home.png" } } });
     const api = createFigmaApiClient(config(), async () => context as any);
-    const sidebar = extractFigmaSidebar({ page: await api.openPage(url) });
+    const page = await api.openPage(url);
+    const sidebar = extractFigmaSidebar({ page });
     expect(sidebar.pages.find((item) => item.id === "12:34")?.thumbnailUrl).toBeUndefined();
+    expect(page.designContext?.selectedNodeImage).toBeUndefined();
   });
 
   it.each([401, 403, 429, 302])("reports HTTP %s without exposing tokens and honors the rate limit cooldown", async (status) => {
