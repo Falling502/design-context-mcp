@@ -17,11 +17,13 @@ Copy-Item .env.example .env
 
 `.env` 默认使用项目内的 `.auth/storage-state.json` 保存登录态，使用 `downloads/` 保存下载资源，并把本地页面流程保存到 `.lanhu/flows/`。这些运行目录都已加入 `.gitignore`。
 
-Mockplus 默认复用蓝湖登录态；如果项目内存在 `.auth/mockplus-storage-state.json`，程序会自动优先使用该平台会话，也可以通过环境变量显式指定路径。Figma 使用下述官方 API 认证，不使用浏览器会话。
+Mockplus 默认复用蓝湖登录态；如果项目内存在 `.auth/mockplus-storage-state.json`，程序会自动优先使用该平台会话，也可以通过环境变量显式指定路径。Figma 默认使用本地插件桥接，不使用浏览器会话或 REST 令牌。
 
-Figma 官方 REST API 认证：将个人访问令牌保存在本机 `.auth/figma-api-token`（纯文本，仅包含令牌），或用 `FIGMA_ACCESS_TOKEN_FILE` 指定文件。令牌需要 `file_content:read` 权限，并有权读取目标文件。也支持 `FIGMA_ACCESS_TOKEN` 环境变量。请通过本机编辑器或凭据配置保存令牌，不要粘贴进聊天、命令历史或版本库。
+Figma 网页版：运行 `npm run build`、`npm run figma:setup -- "目标 Figma 链接"`（或调用 `design_figma_bridge_status`），打开输出的 `web.setupPath`，复制完整脚本。在目标 Figma 网页文件运行社区 [Scripter](https://www.figma.com/community/plugin/757836922707087381/scripter)，新建脚本，粘贴并运行，在桥接窗口确认当前文件链接。保持脚本运行；若浏览器询问本地网络访问则允许。无需桌面版，不导入本地 manifest。此网页路径已做本地协议/脚本环境模拟，仍待目标文件真实联测，不能宣称全量通过。
 
-Figma 页面树和节点图片使用官方 API。API 令牌仅发送给 `https://api.figma.com/v1/`，资源 CDN 下载不携带令牌，认证请求禁止跨域重定向。已返回 403 的 Figma 网页通道停止使用，不再自动切换到浏览器。HTTP 429 的冷却截止时间保存在本机 `.auth/figma-api-cooldown.json`，重启后仍会遵守；API 不可用或令牌失效会直接返回对应错误。
+桌面版用户另可导入同一命令输出的 `manifestPath` 并运行 **Design Context Bridge**。两种入口复用同一只读实现：完整节点样式、字体分段、SVG、原始填充图片与节点 PNG 都走 Plugin API；PNG 使用 `exportAsync` 原始 1x，不截图或缩图。本机桥接跨 MCP 进程和 worker 热更新复用，断线重连不重放请求。生成文件含本机配对信息，请勿分享。详见 [安装和验收矩阵](docs/figma-plugin-acceptance.md)。
+
+可选的 Figma 官方 REST API 需显式配置 `FIGMA_TRANSPORT=api`，令牌在本机 `.auth/figma-api-token` 或 `FIGMA_ACCESS_TOKEN_FILE` 配置，需要 `file_content:read` 和文件权限；也支持 `FIGMA_ACCESS_TOKEN`。令牌仅发送给 `https://api.figma.com/v1/`，不发送给 CDN，认证请求不跨域重定向。HTTP 429 冷却保存在本机 `.auth/figma-api-cooldown.json`，重启仍遵守。默认插件通道不自动尝试 REST，也不重新使用已返回 403 的网页通道。
 
 ## 登录蓝湖
 
@@ -50,7 +52,7 @@ npm run build
 npm start
 ```
 
-MCP 使用 stdio，不需要监听 HTTP 端口。`dist/index.js` 是稳定启动器：`npm run build` 先编译到带随机版本号的本地运行目录，成功后原子更新 `.lanhu/runtime.json`；已经连接的 MCP 会在当前请求完成后加载新工作进程并发送 tools/list_changed，不重放未完成的工具调用。新版本启动失败会继续使用旧版本，工作进程异常退出时会自动恢复；保存流程等写操作不会被自动重放。开发时可用 `npm run dev`，它不启用稳定启动器。
+MCP 客户端通信使用 stdio。Figma 插件桥接另外使用仅监听本机的端口（默认 `127.0.0.1:19431`），无需外网服务。`dist/index.js` 是稳定启动器：`npm run build` 先编译到带随机版本号的本地运行目录，成功后原子更新 `.lanhu/runtime.json`；已经连接的 MCP 会在当前请求完成后加载新工作进程并发送 tools/list_changed，不重放未完成的工具调用。新版本启动失败会继续使用旧版本，工作进程异常退出时会自动恢复；保存流程等写操作不会被自动重放。开发时可用 `npm run dev`，它不启用稳定启动器。
 
 ## 配置客户端
 
@@ -183,17 +185,17 @@ LANHU_AI_TIMEOUT_MS=30000
 
 对应工具包括 `design_list_pages`、`design_read_page`、`design_export_page`、`design_capture_page`、`design_list_assets`、`design_download_asset`、`design_connect_pages`、`design_get_flow` 和 `design_get_flow_context`。无法获得真实页面树时，不会把 URL 节点或应用入口冒充左侧页面。只有拿到所选节点自身的真实缩略图并成功下载，才允许建立缩略图流程。
 
-Figma 官方 API 模式将 CANVAS/SECTION/GROUP 保留为分组，只把 Canvas 的直接顶层 FRAME/COMPONENT/INSTANCE/COMPONENT_SET 作为可选择页面；分组内部的实现细节不会自动列为页面。链接选中 CANVAS 时也不会把它添加为画板。隐藏画板保留在目录中并标明 `visible: false`，不能因为导出失败而省略。
+Figma 将 CANVAS/SECTION/GROUP 保留为分组，列出各分组下首层 FRAME/COMPONENT/INSTANCE/COMPONENT_SET，遇到画板后不再把内部实现图层列为页面。链接选中 CANVAS 时不把它添加为画板。隐藏画板保留在目录中并标明 `visible: false`，不能因为导出失败而省略。
 
 推荐先查目录，再选择画板、读取图层和单独导图，与蓝湖先选页再读取原图的使用顺序一致：
 
 1. `design_list_pages({url, includeThumbnails: false})` 只读取目录，不导出图片。
-2. `design_read_page({url: "含准确画板 node-id 的链接"})` 读取该画板完整图层和自身导出。`includeAssets: false` 只读结构，不导图。Canvas 或位于 `depth=2` 边界的节点会通过 `/nodes` 获取完整原始结构；较小的节点放在 `designContext.selectedNode`。超过 1 MiB 的节点原始 JSON 完整保存到本机 `.lanhu/design-context/`，返回 `fullNodeFile` 的绝对路径、大小和 SHA-256、`contentComplete: false` 及子节点直达链接；调用方可读本地 JSON 或按子节点 URL 分开读取，避免超过 MCP 消息上限。`maxTextLength` 只限制文字摘要。
+2. `design_read_page({url: "含准确画板 node-id 的链接"})` 读取该画板完整图层和自身导出。`includeAssets: false` 只读结构，不导图。插件保留节点父子顺序、字体分段、布局、间距、填充、效果和变换，属性读取错误会保留在 `propertyErrors` 中；`designContext.source` 标明实际通道。较小的完整节点在 `designContext.selectedNode`，超过 1 MiB 的节点完整 JSON 保存到本机 `.lanhu/design-context/`，返回 `fullNodeFile` 的绝对路径、大小、SHA-256、`contentComplete: false` 及子节点链接；可读本地 JSON 或按子节点 URL 分开读取。`maxTextLength` 只限制文字摘要。REST 模式仍通过准确 `/nodes` 获取完整结构。
 3. `design_export_page({url: "含准确画板 node-id 的链接"})` 单独请求该画板的官方 PNG（scale=1），实际下载并验证后返回原图内容块、绝对文件路径、MIME、字节数和 SHA-256。无需先完成全文件导出，也不使用浏览器截图或裁剪大图。蓝湖和摹客也可使用此工具，按所选页面自身的原图下载，必要时提供 `pageId`。
 
-每个节点的图片只接受 `/v1/images/<file-key>` 同 ID 的官方导出项；空导出直接报错，不用其他图片补齐。`design_list_pages({includeThumbnails: true})` 仍检查全部列出页面：任何一张缺图就整批报错，不返回部分成功列表。单页导出只证明该页可用，不代表全文件验收通过。已有流程节点的图片也必须逐一校验，失败不写入流程文件。仅查看已选节点和连线可使用 `design_get_flow_context({projectUrl, includeSidebar: false})`。
+每个节点的图片只接受同一文件、同 ID 的官方导出：插件内部 `figma-plugin:` 标识绑定会话与设计版本，下载时通过本机插件获取该节点原始字节；REST 模式使用 `/v1/images/<file-key>` 同 ID 的导出项。SVG 图标和图片填充也能通过返回的内部标识调用 `design_download_asset`。空导出、隐藏节点、格式不符、超限、版本变化或断线均明确报错，不缩小或替换图片。`design_list_pages({includeThumbnails: true})` 检查全部列出页面：任何一张缺图就整批报错。单页导出不代表全文件验收通过。已有流程节点图片也必须逐一校验，失败不写文件。仅查看已选节点和连线可使用 `design_get_flow_context({projectUrl, includeSidebar: false})`。
 
-成功结构和导出响应缓存 5 分钟；单页导出记录可复用于同一进程的流程读取，图片字节仍重新下载验证。单次官方导出请求最多等待至少 90 秒。`design_read_page` 返回真实 API 节点数据，不宣称读取了网页可见内容；`design_capture_page` 在 Figma API 模式明确报不支持。
+插件模式按操作读取当前设计，没有旧网络响应回放；文件变化使旧资源失效，需要重新读取。REST 模式的成功结构和导出响应缓存 5 分钟，图片字节仍重新下载验证。`design_read_page` 返回实际通道的结构化节点，不宣称读取了网页 DOM；`design_capture_page` 在 Figma 模式明确报不支持。插件尚需目标文件实测的全量报告才能认定真实验收通过，协议模拟与构建成功不能替代。
 
 摹客（Mockplus）的页面图片来自其设计模块接口的 `thumbURL` 或该页面自身的 `imageURL`。`imageURL` 是平台原始页面图片，不是浏览器截图。本适配器支持的是 `app.mockplus.cn`，不代表已支持墨刀。
 
@@ -206,7 +208,9 @@ Figma 官方 API 模式将 CANVAS/SECTION/GROUP 保留为分组，只把 Canvas 
 | `LANHU_PROJECT_ROOT` | 当前目录 | `.env`、`.auth` 和下载目录的相对路径基准 |
 | `LANHU_STORAGE_STATE` | `.auth/storage-state.json` | Playwright 登录态文件 |
 | `FIGMA_STORAGE_STATE` | 历史配置 | Figma 网页通道已停用，当前读取不使用此会话 |
-| `FIGMA_ACCESS_TOKEN_FILE` | `.auth/figma-api-token` | Figma 官方 API 令牌文件；存在时启用 API 模式 |
+| `FIGMA_TRANSPORT` | `plugin` | 默认本地插件；只有显式 `api` 才启用 REST，不自动回退 |
+| `FIGMA_BRIDGE_CONFIG_FILE` | 用户目录 `.design-context-mcp/figma-bridge.json` | 本机桥接端口/配对配置，默认多个 MCP 进程共用 |
+| `FIGMA_ACCESS_TOKEN_FILE` | `.auth/figma-api-token` | 可选 REST 模式的本机令牌文件 |
 | `FIGMA_ACCESS_TOKEN` | 无 | 可选环境变量；优先于令牌文件，只在本机配置 |
 | `MOCKPLUS_STORAGE_STATE` | 使用 `LANHU_STORAGE_STATE` | Mockplus 浏览器登录态文件 |
 | `LANHU_DOWNLOAD_DIR` | `downloads` | 资源下载目录 |

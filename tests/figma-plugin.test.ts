@@ -1,0 +1,241 @@
+// Protocol/Plugin API simulation, NOT evidence of a live Figma file.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { runInNewContext } from "node:vm";
+import { once } from "node:events";
+import { WebSocket } from "ws";
+import { chromium, request } from "playwright";
+import { startFigmaBridge } from "../src/figma-bridge-server.js";
+import { createFigmaBridgeClient } from "../src/figma-bridge-client.js";
+import { createBrowserManager } from "../src/browser.js";
+import { loadConfig } from "../src/config.js";
+import { extractFigmaSidebar } from "../src/providers/figma.js";
+import { flowThumbnailContent, verifyExtractedThumbnails } from "../src/flow-images.js";
+import { downloadAsset } from "../src/downloads.js";
+import { extractAssets } from "../src/assets.js";
+import { parseBridgeAsset } from "../src/figma-bridge-protocol.js";
+import { createMcpServer } from "../src/server.js";
+
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq1sAAAAASUVORK5CYII=", "base64");
+const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h1v1"/></svg>');
+const fileKey = "test-FileKey";
+const url = `https://www.figma.com/design/${fileKey}/Test?node-id=1-2`;
+const cleanups: Array<() => Promise<unknown>> = [];
+afterEach(async () => { vi.restoreAllMocks(); for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+async function fixture(options: { hidden?: boolean; alter?: (message: any) => any; withPlugin?: boolean; timeoutMs?: number } = {}) {
+  const folder = await mkdtemp(join(tmpdir(), "figma-plugin-test-"));
+  cleanups.push(() => rm(folder, { recursive: true, force: true }));
+  const token = randomBytes(32).toString("hex");
+  const bridge = await startFigmaBridge({ port: 0, token, timeoutMs: options.timeoutMs });
+  cleanups.push(() => bridge.close());
+  const credentials = join(folder, "bridge.json");
+  await writeFile(credentials, JSON.stringify({ token, port: bridge.port }));
+  const config = loadConfig({ LANHU_PROJECT_ROOT: folder, FIGMA_BRIDGE_CONFIG_FILE: credentials, FIGMA_ACCESS_TOKEN: "unused-test-token" });
+  const exports = vi.fn(async (settings: any) => settings.format === "SVG" ? svg : png);
+  const font = { family: "Inter", style: "Regular" };
+  const text = { id: "1:3", type: "TEXT", name: "Title", characters: "AB", fontName: Symbol("mixed"), fontSize: Symbol("mixed"), getStyledTextSegments: () => [{ start: 0, end: 1, characters: "A", fontName: font, fontSize: 12 }, { start: 1, end: 2, characters: "B", fontName: { family: "Noto Sans SC", style: "Bold" }, fontSize: 16 }] };
+  const vector = { id: "1:4", type: "VECTOR", name: "icon", visible: true, exportAsync: exports };
+  const photo = { id: "1:5", type: "RECTANGLE", name: "photo", fills: [{ type: "IMAGE", imageHash: "a".repeat(40) }] };
+  const frame = { id: "1:2", type: "FRAME", name: "Home", visible: true, width: 3000, height: 900, paddingLeft: 0, itemSpacing: 0, layoutMode: "VERTICAL", children: [text, vector, photo], exportAsync: exports };
+  const hidden = { id: "1:6", type: "FRAME", name: "Hidden", visible: false, children: [], exportAsync: exports };
+  const section = { id: "1:1", type: "SECTION", name: "Module", children: [frame, ...(options.hidden ? [hidden] : [])] };
+  const canvas = { id: "0:1", type: "PAGE", name: "Page 1", children: [section] };
+  const root = { id: "0:0", type: "DOCUMENT", name: "Test document", children: [canvas] };
+  const nodes = new Map<string, any>();
+  const attach = (node: any, parent?: any) => { node.parent = parent; nodes.set(node.id, node); for (const child of node.children || []) attach(child, node); };
+  attach(root);
+  let ws: WebSocket | undefined;
+  const events: Record<string, () => void> = {};
+  const emitted: any[] = [];
+  const figma: any = {
+    fileKey, root, currentPage: canvas, mixed: Symbol("mixed"), showUI: vi.fn(), loadAllPagesAsync: async () => undefined,
+    getNodeByIdAsync: async (id: string) => nodes.get(id), getImageByHash: (hash: string) => hash === "a".repeat(40) ? { getBytesAsync: async () => png } : null,
+    base64Encode: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"), on: (name: string, callback: () => void) => { events[name] = callback; },
+    ui: { postMessage: (message: any) => { emitted.push(message); if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(options.alter ? options.alter(message) : message)); } },
+  };
+  runInNewContext(await readFile(new URL("../figma-plugin/code.js", import.meta.url), "utf8"), { figma, __html__: "" });
+  await new Promise(resolve => setImmediate(resolve));
+  if (options.withPlugin !== false) {
+    ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/plugin?token=${token}`);
+    ws.on("message", raw => {
+      const message = JSON.parse(raw.toString());
+      if (message.type === "SERVER_HELLO") figma.ui.postMessage({ type: "FILE_INFO", data: { fileKey, fileName: root.name, revision: 0, identitySource: "plugin" } });
+      if (message.id) void figma.ui.onmessage({ ...message, type: "COMMAND" });
+    });
+    await once(ws, "open");
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if ((await fetch(`http://127.0.0.1:${bridge.port}/status`, { headers: { authorization: `Bearer ${token}` } }).then(r => r.json()) as any).files.length) break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  }
+  cleanups.push(async () => { if (ws && ws.readyState !== WebSocket.CLOSED) { const closed = once(ws, "close"); ws.terminate(); await closed; } });
+  const client = createFigmaBridgeClient(config);
+  const manager = createBrowserManager(config);
+  cleanups.push(() => manager.close());
+  return { folder, token, port: bridge.port, config, client, manager, figma, nodes, exports, events, emitted, ws };
+}
+
+describe("Figma plugin read/export bridge (simulated Plugin API, real local sockets)", () => {
+  it("uses the plugin by default without any REST or browser request; preserves sections and full mixed typography", async () => {
+    const f = await fixture();
+    const api = vi.spyOn(request, "newContext"); const browser = vi.spyOn(chromium, "launch");
+    const page = await f.manager.openPage(url, { figma: { images: "selected", nodeContent: true } });
+    expect(page.designContext?.source).toBe("figma-local-plugin");
+    const node = page.designContext!.selectedNode as any;
+    expect(node.paddingLeft).toBe(0); expect(node.itemSpacing).toBe(0);
+    expect(node.children[0].styledSegments.map((s: any) => [s.characters, s.fontFamily, s.fontSize])).toEqual([["A", "Inter", 12], ["B", "Noto Sans SC", 16]]);
+    expect(node.children[0].fontName).toBe("MIXED");
+    expect(extractFigmaSidebar({ page }).pages.map(p => [p.id, p.groupPath])).toEqual([["1:2", ["Page 1", "Module"]]]);
+    expect(api).not.toHaveBeenCalled(); expect(browser).not.toHaveBeenCalled();
+  });
+
+  it("exports exact original 1x PNG, SVG and original fill bytes through normal downloads with matching SHA-256", async () => {
+    const f = await fixture();
+    const page = await f.manager.openPage(url, { figma: { images: "selected" } });
+    const sidebar = extractFigmaSidebar({ page });
+    const images = await flowThumbnailContent(f.manager, sidebar.pages, url, 10000);
+    expect(images.thumbnails[0].sha256).toBe(createHash("sha256").update(png).digest("hex"));
+    expect(f.exports).toHaveBeenCalledWith({ format: "PNG", constraint: { type: "SCALE", value: 1 } });
+    const assets = extractAssets({ html: page.html, performanceUrls: page.performanceUrls, responses: [], assetMimeTypes: page.assetMimeTypes });
+    expect(assets).toHaveLength(3);
+    for (const asset of assets) {
+      const saved = await downloadAsset({ manager: f.manager, pageUrl: url, assetUrl: asset.url, config: f.config });
+      const expected = asset.url.includes(".svg?") ? svg : png;
+      expect(await readFile(saved.path)).toEqual(expected);
+      expect(saved.sha256).toBe(createHash("sha256").update(expected).digest("hex"));
+    }
+    expect(f.nodes.get("1:2").width).toBe(3000);
+    expect(f.nodes.get("1:2").visible).toBe(true);
+  });
+
+  it("retains hidden pages and fails the whole image list; failed flow writes leave the existing file untouched", async () => {
+    const f = await fixture({ hidden: true });
+    const page = await f.manager.openPage(url, { figma: { nodeContent: false } });
+    const sidebar = extractFigmaSidebar({ page });
+    expect(sidebar.pages.map(p => [p.id, p.visible])).toEqual([["1:2", true], ["1:6", false]]);
+    await expect(verifyExtractedThumbnails(f.manager, sidebar.pages, url, 10000)).rejects.toMatchObject({ message: expect.stringContaining("隐藏") });
+    const server = createMcpServer({ config: f.config, manager: f.manager });
+    const call = (name: string, args: any) => (server as any)._registeredTools[name].handler(args, {});
+    const result = await call("design_list_pages", { url, provider: "figma", includeThumbnails: true });
+    expect(result.isError).toBe(true);
+    // Seed through the public tool, then try to add a node whose image fails.
+    const initial = await call("design_connect_pages", { projectUrl: url, provider: "figma", fromPageId: "1:2", toPageId: "1:2", description: "" });
+    expect(initial.isError).not.toBe(true);
+    const data = JSON.parse(initial.content[0].text);
+    const flowPath = data.path || data.flowPath;
+    expect(flowPath).toBeTruthy();
+    const before = await readFile(flowPath);
+    const failure = await call("design_connect_pages", { projectUrl: url, provider: "figma", fromPageId: "1:2", toPageId: "1:6", description: "" });
+    expect(failure.isError).toBe(true);
+    expect(await readFile(flowPath)).toEqual(before);
+  });
+
+  it("rejects changed revisions, wrong-file references and disconnected session assets", async () => {
+    const f = await fixture();
+    const page = await f.manager.openPage(url);
+    const asset = extractFigmaSidebar({ page }).pages[0].thumbnailUrl!;
+    expect(() => parseBridgeAsset(asset, url.replace(fileKey, "other"))).toThrow();
+    f.events.documentchange();
+    await expect(f.manager.requestAsset(asset, url)).rejects.toThrow(/修改/);
+    const current = await f.manager.openPage(url);
+    const currentAsset = extractFigmaSidebar({ page: current }).pages[0].thumbnailUrl!;
+    f.ws!.close(); await once(f.ws!, "close");
+    await expect(f.manager.requestAsset(currentAsset, url)).rejects.toThrow(/未连接|没有连接/);
+  });
+
+  it.each(["wrong-node", "invalid-png", "wrong-mime", "scaled", "oversize"])("rejects %s export without substituting a resource", async (failure) => {
+    const f = await fixture({ alter: message => {
+      const image = message.result?.image;
+      if (image) {
+        if (failure === "wrong-node") image.node.id = "9:9";
+        if (failure === "invalid-png") { image.base64 = Buffer.from("not png").toString("base64"); image.byteLength = 7; }
+        if (failure === "wrong-mime") image.mimeType = "image/jpeg";
+        if (failure === "scaled") image.scale = 0.5;
+        if (failure === "oversize") image.base64 = "a".repeat(4 * Math.ceil(f.config.maxDownloadBytes / 3) + 4);
+      }
+      return message;
+    } });
+    const page = await f.manager.openPage(url);
+    await expect(f.manager.requestAsset(extractFigmaSidebar({ page }).pages[0].thumbnailUrl!, url)).rejects.toThrow();
+  });
+
+  it("requires pairing and shares one broker between separate client instances", async () => {
+    const f = await fixture();
+    expect((await fetch(`http://127.0.0.1:${f.port}/status`)).status).toBe(401);
+    const other = createFigmaBridgeClient(f.config);
+    const one = await f.client.ensure(); const two = await other.ensure();
+    expect(one.pid).toBe(two.pid); expect(one.files[0].session).toBe(two.files[0].session);
+    expect(JSON.stringify(one)).not.toContain(f.token);
+    await expect(other.command("wrong-file", "GET_DOCUMENT")).rejects.toThrow(/未连接/);
+  });
+
+  it("preserves exact instance-child IDs when downloading icons", async () => {
+    const f = await fixture();
+    const nestedId = "I1:20;3:40";
+    const vector = f.nodes.get("1:4");
+    f.nodes.delete(vector.id); vector.id = nestedId; f.nodes.set(nestedId, vector);
+    const page = await f.manager.openPage(url);
+    const asset = page.performanceUrls.find(value => value.includes(".svg?"))!;
+    expect(parseBridgeAsset(asset).nodeId).toBe(nestedId);
+    expect((await f.manager.requestAsset(asset, url)).body).toEqual(svg);
+  });
+
+  it("does not resolve a pending request with a response from another connected file", async () => {
+    const f = await fixture({ alter: msg => msg.id ? { type: "IGNORED" } : msg, timeoutMs: 60 });
+    const second = new WebSocket(`ws://127.0.0.1:${f.port}/plugin?token=${f.token}`);
+    cleanups.push(async () => { second.terminate(); });
+    await once(second, "open");
+    second.send(JSON.stringify({ type: "FILE_INFO", data: { fileKey: "wrong-file", fileName: "Other", revision: 0, identitySource: "plugin" } }));
+    f.ws!.on("message", raw => { const msg = JSON.parse(raw.toString()); if (msg.id) second.send(JSON.stringify({ id: msg.id, result: { fileKey, revision: 0, document: {} } })); });
+    await expect(f.client.command(fileKey, "GET_DOCUMENT")).rejects.toThrow(/超时/);
+    await expect(f.client.command(fileKey, "GET_DOCUMENT")).rejects.toThrow(/仍在处理/);
+  });
+
+  it("runs the generated Scripter web script with the documented window-worker interface, without showUI or manifest import", async () => {
+    const f = await fixture({ withPlugin: false });
+    await cp(new URL("../figma-plugin/", import.meta.url), join(f.folder, "figma-plugin"), { recursive: true });
+    const prepared = await f.client.preparePlugin(url);
+    expect(JSON.stringify(prepared)).not.toContain(f.token);
+    const script = await readFile(prepared.web.scriptPath, "utf8");
+    const html = await readFile(prepared.web.setupPath, "utf8");
+    expect(html).toContain("复制完整桥接脚本");
+    expect(script).not.toContain("figma.showUI");
+    f.figma.showUI.mockClear();
+    let workerSocket: WebSocket | undefined;
+    const createWindow = (_options: unknown, workerFunction: (w: any) => Promise<void>) => {
+      let release!: () => void;
+      const windowPromise: any = new Promise<void>(resolve => { release = resolve; });
+      const elements: Record<string, any> = { status: {}, url: { value: "" }, confirm: {} };
+      let first: ((value: unknown) => void) | undefined;
+      const queue: unknown[] = [];
+      const w: any = {
+        document: { body: {}, getElementById: (id: string) => elements[id] }, URL,
+        WebSocket: class extends WebSocket { constructor(address: string) { super(address); workerSocket = this; } },
+        send: (data: unknown) => windowPromise.onmessage?.({ data }),
+        recv: () => queue.length ? Promise.resolve(queue.shift()) : new Promise(resolve => { first = resolve; }),
+      };
+      windowPromise.send = (data: unknown) => {
+        if (first) { const done = first; first = undefined; done(data); }
+        else if (w.onmessage) w.onmessage({ data });
+        else queue.push(data);
+      };
+      windowPromise.close = () => { workerSocket?.terminate(); release(); };
+      cleanups.push(async () => windowPromise.close());
+      void workerFunction(w);
+      return windowPromise;
+    };
+    const running = runInNewContext(`(async function(){${script}\n})()`, { figma: f.figma, createWindow, setTimeout, clearTimeout, URL, WebSocket });
+    running.catch(() => undefined);
+    for (let attempt = 0; attempt < 100 && !(await f.client.ensure()).files.length; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+    const page = await f.manager.openPage(url, { figma: { images: "selected" } });
+    const original = await f.manager.requestAsset(extractFigmaSidebar({ page }).pages[0].thumbnailUrl!, url);
+    expect(original.body).toEqual(png);
+    expect(page.designContext?.source).toBe("figma-local-plugin");
+    expect(f.figma.showUI).not.toHaveBeenCalled();
+    expect(f.exports).toHaveBeenCalledWith({ format: "PNG", constraint: { type: "SCALE", value: 1 } });
+  });
+});

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><style>
+body{font:13px/1.6 system-ui,sans-serif;padding:16px;color:var(--figma-color-text,#222);background:var(--figma-color-bg,#fff)}h3{margin:0 0 10px}input{box-sizing:border-box;width:100%;padding:8px;margin:8px 0}button{padding:8px 14px;cursor:pointer}#status{white-space:pre-wrap;overflow-wrap:anywhere}small{opacity:.75}
+</style><h3>Design Context Bridge</h3>
+<div id="status">正在连接本机 MCP…</div>
+<div id="identity" hidden><label>粘贴当前打开文件的 Figma 链接：<input id="url" placeholder="https://www.figma.com/design/…"></label><button id="confirm">确认这是当前文件并连接</button></div>
+<p><small>仅向已配对的本机 MCP 提供页面树、完整图层样式和官方原图导出。请保持此插件打开。</small></p>
+<script>
+// WebSocket command / postMessage relay adapted from figma-console-mcp,
+// MIT; see THIRD_PARTY_NOTICES.md. No external/cloud relay or design writes.
+const config = __BRIDGE_CONFIG__;
+const status = document.getElementById('status');
+let ws, info, reconnectTimer, attempts = 0, pending = new Set();
+function connect() {
+  if (!info || !info.fileKey) return;
+  clearTimeout(reconnectTimer);
+  ws = new WebSocket('ws://127.0.0.1:' + config.port + '/plugin?token=' + encodeURIComponent(config.token));
+  ws.onopen = () => { attempts = 0; ws.send(JSON.stringify({type:'FILE_INFO', data:info})); };
+  ws.onmessage = event => {
+    const msg = JSON.parse(event.data);
+    if (msg.type === 'SERVER_HELLO' && msg.protocol !== config.protocol) { status.textContent = '桥接版本不匹配，请重新生成并导入插件'; ws.close(1008); return; }
+    if (msg.type === 'CONNECTED') { status.textContent = '已连接本机 MCP\n' + msg.data.fileName + '\n文件：' + msg.data.fileKey; return; }
+    if (msg.id && ['GET_FILE_INFO','GET_DOCUMENT','GET_NODE','EXPORT_NODE','GET_IMAGE'].includes(msg.method)) {
+      pending.add(msg.id);
+      parent.postMessage({pluginMessage:{type:'COMMAND',id:msg.id,method:msg.method,params:msg.params}}, '*');
+    }
+  };
+  ws.onerror = () => { status.textContent = '本机桥接暂不可用，正在重连…'; };
+  ws.onclose = event => {
+    pending.clear(); // Never replay requests after reconnection.
+    if (event.code === 1008) { status.textContent = '连接被拒绝：' + (event.reason || '请重新生成插件'); return; }
+    status.textContent = '本机连接断开，自动重连中…';
+    reconnectTimer = setTimeout(connect, Math.min(1000 * Math.pow(2, attempts++), 15000));
+  };
+}
+window.onmessage = event => {
+  if (event.source !== parent) return;
+  const msg = event.data.pluginMessage;
+  if (!msg) return;
+  if (msg.type === 'FILE_INFO') {
+    info = msg.data;
+    document.getElementById('identity').hidden = Boolean(info.fileKey);
+    if (!info.fileKey) status.textContent = '当前文件：' + info.fileName + '\nFigma 未提供文件标识，请确认当前文件链接。';
+    else if (!ws || ws.readyState > 1) connect();
+  } else if (msg.type === 'IDENTITY_ERROR') status.textContent = msg.error;
+  else if (msg.type === 'DOCUMENT_CHANGE') {
+    if (info) info.revision = msg.revision;
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+  } else if (msg.id && pending.delete(msg.id) && ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+};
+document.getElementById('confirm').onclick = () => {
+  try {
+    const url = new URL(document.getElementById('url').value.trim());
+    const match = url.pathname.match(/^\/(?:design|file)\/([A-Za-z0-9_-]+)/);
+    if (url.protocol !== 'https:' || !['figma.com','www.figma.com'].includes(url.hostname) || !match) throw new Error('请粘贴准确的 Figma 文件链接');
+    parent.postMessage({pluginMessage:{type:'IDENTIFY',fileKey:match[1]}}, '*');
+  } catch (error) { status.textContent = error.message; }
+};
+parent.postMessage({pluginMessage:{type:'IDENTIFY'}}, '*');
+</script></html>

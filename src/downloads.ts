@@ -5,6 +5,7 @@ import type { AppConfig } from "./config.js";
 import type { BrowserManager, AssetRequestResult } from "./browser.js";
 import { McpError } from "./errors.js";
 import { imageMatchesMime } from "./image-content.js";
+import { parseBridgeAsset } from "./figma-bridge-protocol.js";
 import { assertInsideDirectory, assertTrustedAssetUrl, assertTrustedDesignPageUrl, safeFilename } from "./security.js";
 
 export interface DownloadedAsset {
@@ -72,6 +73,7 @@ function filenameFromResponse(assetUrl: string, filename: string | undefined, mi
   if (!candidate) {
     try {
       candidate = basename(new URL(assetUrl).pathname);
+      if (assetUrl.startsWith("figma-plugin:") && candidate.endsWith(".image")) candidate = candidate.slice(0, -6);
     } catch {
       candidate = "asset";
     }
@@ -97,7 +99,9 @@ function validateResponse(response: AssetRequestResult, maxBytes: number): void 
 
 export async function downloadAsset(input: DownloadAssetInput): Promise<DownloadedAsset> {
   const pageUrl = assertTrustedDesignPageUrl(input.pageUrl).toString();
-  const assetUrl = assertTrustedAssetUrl(input.assetUrl).toString();
+  const assetUrl = input.assetUrl.startsWith("figma-plugin:")
+    ? (parseBridgeAsset(input.assetUrl, pageUrl), input.assetUrl)
+    : assertTrustedAssetUrl(input.assetUrl).toString();
   const response = await input.manager.requestAsset(assetUrl, pageUrl);
   validateResponse(response, input.config.maxDownloadBytes);
 

@@ -15,7 +15,7 @@ const roots: string[] = [];
 const config = () => {
   const root = mkdtempSync(join(tmpdir(), "figma-api-test-"));
   roots.push(root);
-  return loadConfig({ LANHU_PROJECT_ROOT: root, FIGMA_ACCESS_TOKEN: "test-only-token" });
+  return loadConfig({ LANHU_PROJECT_ROOT: root, FIGMA_TRANSPORT: "api", FIGMA_ACCESS_TOKEN: "test-only-token" });
 };
 const file = { name: "Actual file", document: { children: [
   { id: "0:1", name: "Page 1", type: "CANVAS", children: [{ id: "1:2", name: "Home", type: "FRAME" }] },

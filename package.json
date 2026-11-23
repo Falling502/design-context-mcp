@@ -12,16 +12,19 @@
     "start": "node dist/index.js",
     "auth": "tsx src/auth.ts",
     "editor": "tsx src/editor.ts",
+    "figma:setup": "node dist/figma-setup.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.18.0",
     "playwright": "^1.55.0",
+    "ws": "^8.23.0",
     "zod": "^3.25.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "@types/ws": "^8.18.2",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0",
     "vitest": "^2.1.0"

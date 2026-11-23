@@ -9,6 +9,8 @@ export interface AppConfig {
   figmaStorageStateConfigured?: boolean;
   figmaAccessToken?: string;
   figmaAccessTokenFile?: string;
+  figmaTransport?: "plugin" | "api";
+  figmaBridgeConfigFile?: string;
   mockplusStorageStatePath?: string;
   mockplusStorageStateConfigured?: boolean;
   aiProvider?: string;
@@ -90,6 +92,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     figmaStorageStateConfigured: Boolean(get("FIGMA_STORAGE_STATE")),
     figmaAccessToken: get("FIGMA_ACCESS_TOKEN") || undefined,
     figmaAccessTokenFile: resolveFromRoot(projectRoot, get("FIGMA_ACCESS_TOKEN_FILE"), ".auth/figma-api-token"),
+    figmaTransport: get("FIGMA_TRANSPORT") === "api" ? "api" : "plugin",
+    figmaBridgeConfigFile: get("FIGMA_BRIDGE_CONFIG_FILE") ? resolveFromRoot(projectRoot, get("FIGMA_BRIDGE_CONFIG_FILE"), "") : undefined,
     mockplusStorageStatePath: get("MOCKPLUS_STORAGE_STATE")
       ? mockplusSpecificState
       : existsSync(mockplusSpecificState) ? mockplusSpecificState : storageStatePath,

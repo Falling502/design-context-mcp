@@ -16,6 +16,7 @@ import type { AssetKind, PageSummary, SidebarPage, SidebarSummary } from "./type
 import { assertProviderUrl, detectProvider, getProvider } from "./providers/registry.js";
 import type { DesignPage, DesignProviderId, DesignSidebar } from "./providers/types.js";
 import { figmaRoute } from "./providers/figma.js";
+import { createFigmaBridgeClient } from "./figma-bridge-client.js";
 import { deliverDesignContext } from "./design-context.js";
 import { flowThumbnailContent, verifyExtractedThumbnails, type ImageContent, type ThumbnailContentResult, type ThumbnailPage } from "./flow-images.js";
 
@@ -253,6 +254,13 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
   const config = deps.config || loadConfig();
   const manager = deps.manager || createBrowserManager(config);
   const server = new McpServer({ name: "lanhu-mcp", version: "0.1.0" });
+  const figmaBridge = createFigmaBridgeClient(config);
+
+  server.registerTool("design_figma_bridge_status", {
+    title: "准备并检查 Figma 本地插件连接",
+    description: "启动可跨 MCP 进程和热更新复用的本机桥接服务，生成已配对的 Figma 开发插件，返回安装路径与实际连接文件。默认通过插件读取，不请求 REST API 或 403 网页。安装文件包含本机配对信息，请勿提交或分享。",
+    inputSchema: { url: pageUrlSchema.optional() },
+  }, async ({ url }) => safely(async () => ({ content: [textContent(await figmaBridge.preparePlugin(url))] })));
 
   let editor: import("./flow-editor.js").FlowEditor | undefined;
   let startingEditor: Promise<import("./flow-editor.js").FlowEditor> | undefined;

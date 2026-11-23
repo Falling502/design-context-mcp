@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { parseBridgeAsset } from "./figma-bridge-protocol.js";
 import type { AssetExtractionInput, AssetKind, AssetResponseRecord, AssetSource, AssetSummary } from "./types.js";
 
 const URL_PATTERN = /https:\/\/[^\s"'<>`)]+/gi;
@@ -74,7 +75,10 @@ export function extractAssets(input: AssetExtractionInput): AssetSummary[] {
       });
       return;
     }
-    if (!/^https:\/\//i.test(url)) return;
+    if (!/^https:\/\//i.test(url)) {
+      if (!url.startsWith("figma-plugin:")) return;
+      try { parseBridgeAsset(url); } catch { return; }
+    }
     const response = responseMap.get(url);
     const mimeType = response?.contentType || input.assetMimeTypes?.[url] || mimeFromUrl(url);
     const kind = forcedKind || kindFrom(mimeType, url, source);

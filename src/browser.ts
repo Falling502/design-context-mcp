@@ -7,6 +7,8 @@ import { assertTrustedAssetUrl, assertTrustedDesignPageUrl } from "./security.js
 import type { ApiJsonResponse, AssetResponseRecord, PageLink } from "./types.js";
 import { assertProviderUrl, detectProvider, isProviderNavigationApi, navigationWaitUntil, normalizeProviderUrl } from "./providers/registry.js";
 import { createFigmaApiClient } from "./providers/figma-api.js";
+import { createFigmaBridgeClient } from "./figma-bridge-client.js";
+import { createFigmaPluginProvider } from "./providers/figma-plugin.js";
 import { inspectElement, inspectElements, listElements, type CopyField, type ElementTarget } from "./element-inspector.js";
 
 export interface AssetRequestResult {
@@ -27,10 +29,11 @@ export interface LoadedPage {
   responses: AssetResponseRecord[];
   apiResponses: ApiJsonResponse[];
   designContext?: {
-    source: "figma-official-api";
+    source: "figma-official-api" | "figma-local-plugin";
     selectedNodeId: string | null;
     selectedNode: unknown;
     selectedNodeImage?: { nodeId: string; sourceUrl: string };
+    plugin?: { fileKey: string; session: string; revision: number; identitySource: "plugin" | "user-confirmed"; schema: "figma-plugin-api" };
   };
   assetMimeTypes?: Record<string, string>;
   listElements(limit?: number, offset?: number): ReturnType<typeof listElements>;
@@ -101,6 +104,8 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
   let apiContext: Promise<APIRequestContext> | undefined;
   const getApiContext = (): Promise<APIRequestContext> => apiContext ||= request.newContext();
   const figmaApi = createFigmaApiClient(config, getApiContext);
+  const figmaBridge = createFigmaBridgeClient(config);
+  const figmaPlugin = createFigmaPluginProvider(config, figmaBridge);
 
   const storageStateFor = (rawUrl?: string): string => {
     const provider = rawUrl ? detectProvider(rawUrl) : undefined;
@@ -117,6 +122,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
 
   const ensure = async (rawUrl?: string): Promise<void> => {
     if (rawUrl && detectProvider(rawUrl) === "figma") {
+      if (config.figmaTransport !== "api") { await figmaBridge.ensure(); return; }
       if (figmaApi.available()) return;
       throw new McpError("AUTH_REQUIRED", "Figma 网页通道已停用，请配置官方 API 令牌。", "仅在本机设置 FIGMA_ACCESS_TOKEN_FILE；不会重新使用已返回 403 的网页通道。");
     }
@@ -162,6 +168,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
     if (provider === "figma") {
       // The web channel has returned 403 and was explicitly retired. Surface
       // API errors/cooldowns directly; never reopen it as an automatic fallback.
+      if (config.figmaTransport !== "api") return figmaPlugin.openPage(url, options?.viewport, options?.figma);
       await ensure(url);
       return figmaApi.openPage(url, options?.viewport, options?.figma);
     }
@@ -252,6 +259,7 @@ export function createBrowserManager(config: AppConfig): BrowserManager {
   };
 
   const requestAsset = async (rawUrl: string, referer: string): Promise<AssetRequestResult> => {
+    if (rawUrl.startsWith("figma-plugin:")) return figmaBridge.requestAsset(rawUrl, referer);
     const url = assertTrustedAssetUrl(rawUrl).toString();
     const provider = detectProvider(referer);
     if (!provider) throw new McpError("INVALID_URL", "资源来源页面不属于支持的设计平台。", "请传入 Lanhu、Figma 或 Mockplus 页面链接。");

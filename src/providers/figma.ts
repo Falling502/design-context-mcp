@@ -81,9 +81,9 @@ export function extractFigmaSidebar(input: { page: LoadedPage; includeThumbnails
       const group: DesignGroup = { id: text(node.id) || "", name: text(node.name) || "", parentId: parent?.id || null, pageIds: [], children: [] };
       (parent ? parent.children : groups).push(group);
       for (const child of Array.isArray(node.children) ? node.children : []) {
-        // Frames inside a section/group are usually component collections or
-        // nested implementation detail. They are not left-sidebar screens.
-        walk(record(child) || {}, [...path, group.name], group, type === "CANVAS");
+        // Sections/groups are directory containers. Keep their first artboard
+        // children, then stop before the artboard's implementation layers.
+        walk(record(child) || {}, [...path, group.name], group, true);
       }
     } else if (allowPage && ["FRAME", "COMPONENT", "INSTANCE", "COMPONENT_SET"].includes(type || "")) {
       // Only direct Canvas children are selectable pages. Explicit URL nodes

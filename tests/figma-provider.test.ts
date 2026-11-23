@@ -59,16 +59,16 @@ describe("Figma provider", () => {
     expect(result.warnings.join(" ")).toContain("结构化");
   });
 
-  it("does not expose frames nested inside a sidebar group as separate pages", () => {
+  it("keeps the first artboards inside sidebar groups without listing their implementation layers", () => {
     const result = extractFigmaSidebar({ page: page([{ json: { document: { children: [
       { id: "0:1", name: "Page 1", type: "CANVAS", children: [
         { id: "1:2", name: "Home", type: "FRAME" },
         { id: "2:3", name: "Components", type: "GROUP", children: [
-          { id: "2:4", name: "Button component", type: "FRAME" },
+          { id: "2:4", name: "Grouped screen", type: "FRAME", children: [{ id: "2:5", name: "Inner frame", type: "FRAME" }] },
         ] },
       ] },
     ] } } }]) });
-    expect(result.pages.map((item) => item.id)).toEqual(["1:2"]);
-    expect(result.groups[0].children[0].pageIds).toEqual([]);
+    expect(result.pages.map((item) => item.id)).toEqual(["1:2", "2:4"]);
+    expect(result.groups[0].children[0].pageIds).toEqual(["2:4"]);
   });
 });

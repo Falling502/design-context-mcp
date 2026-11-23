@@ -85,7 +85,7 @@ describe("BrowserManager", () => {
     temporaryDirectories.push(root);
     const figmaState = join(root, "figma.json");
     await writeFile(figmaState, JSON.stringify({ cookies: [], origins: [] }));
-    const config = { ...loadConfig({ LANHU_PROJECT_ROOT: root, FIGMA_ACCESS_TOKEN: "test-only-token", FIGMA_STORAGE_STATE: figmaState }), storageStatePath: fixture.manager ? join(root, "missing.json") : figmaState };
+    const config = { ...loadConfig({ LANHU_PROJECT_ROOT: root, FIGMA_TRANSPORT: "api", FIGMA_ACCESS_TOKEN: "test-only-token", FIGMA_STORAGE_STATE: figmaState }), storageStatePath: fixture.manager ? join(root, "missing.json") : figmaState };
     const apiResponse = { status: () => 429, headers: () => ({ "retry-after": "3600" }), json: async () => ({}), dispose: vi.fn(async () => undefined) };
     const apiContext = { get: vi.fn(async () => apiResponse), dispose: vi.fn(async () => undefined) };
     vi.spyOn(request, "newContext").mockResolvedValue(apiContext as any);
@@ -102,7 +102,7 @@ describe("BrowserManager", () => {
   it("does not fall back to the generic session when a platform path was explicitly configured", async () => {
     const fixture = await browserFixture();
     const missing = join(fixture.root, "missing-figma.json");
-    const config = { ...loadConfig({ LANHU_PROJECT_ROOT: fixture.root, LANHU_STORAGE_STATE: join(fixture.root, "session.json"), FIGMA_STORAGE_STATE: missing, FIGMA_ACCESS_TOKEN: "test-only-token" }) };
+    const config = { ...loadConfig({ LANHU_PROJECT_ROOT: fixture.root, FIGMA_TRANSPORT: "api", LANHU_STORAGE_STATE: join(fixture.root, "session.json"), FIGMA_STORAGE_STATE: missing, FIGMA_ACCESS_TOKEN: "test-only-token" }) };
     const apiResponse = { status: () => 429, headers: () => ({ "retry-after": "3600" }), json: async () => ({}), dispose: vi.fn(async () => undefined) };
     const apiContext = { get: vi.fn(async () => apiResponse), dispose: vi.fn(async () => undefined) };
     vi.spyOn(request, "newContext").mockResolvedValue(apiContext as any);
@@ -114,7 +114,7 @@ describe("BrowserManager", () => {
 
   it("does not reopen the Figma browser channel when no API credential is configured", async () => {
     const fixture = await browserFixture();
-    const settings = loadConfig({ LANHU_PROJECT_ROOT: fixture.root, FIGMA_STORAGE_STATE: join(fixture.root, "session.json") });
+    const settings = loadConfig({ LANHU_PROJECT_ROOT: fixture.root, FIGMA_TRANSPORT: "api", FIGMA_STORAGE_STATE: join(fixture.root, "session.json") });
     const manager = createBrowserManager(settings);
     await expect(manager.openPage("https://www.figma.com/design/file-key/Test?node-id=1-2")).rejects.toMatchObject({ code: "AUTH_REQUIRED", recovery: expect.stringContaining("403") });
     expect(fixture.launch).not.toHaveBeenCalled();
