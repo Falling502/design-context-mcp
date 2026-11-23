@@ -50,7 +50,7 @@ npm run build
 npm start
 ```
 
-MCP 使用 stdio，不需要监听 HTTP 端口。开发时可用 `npm run dev`。
+MCP 使用 stdio，不需要监听 HTTP 端口。`dist/index.js` 是稳定启动器：`npm run build` 先编译到带随机版本号的本地运行目录，成功后原子更新 `.lanhu/runtime.json`；已经连接的 MCP 会在当前请求完成后加载新工作进程并发送 tools/list_changed，不重放未完成的工具调用。新版本启动失败会继续使用旧版本，工作进程异常退出时会自动恢复；保存流程等写操作不会被自动重放。开发时可用 `npm run dev`，它不启用稳定启动器。
 
 ## 配置客户端
 

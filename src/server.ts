@@ -726,5 +726,9 @@ export async function startServer(): Promise<void> {
   };
   process.once("SIGINT", () => void close());
   process.once("SIGTERM", () => void close());
+  server.server.setRequestHandler(z.object({ method: z.literal("lanhu/shutdown") }), async () => {
+    await manager.close();
+    return {};
+  });
   await server.connect(transport);
 }

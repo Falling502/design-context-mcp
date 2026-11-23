@@ -1,10 +1,10 @@
 import { pathToFileURL } from "node:url";
-import { startServer } from "./server.js";
+import { startRuntimeHost } from "./runtime-host.js";
 
 export const PACKAGE_NAME = "lanhu-mcp";
 
 export async function main(): Promise<void> {
-  await startServer();
+  await startRuntimeHost();
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
