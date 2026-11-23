@@ -17,9 +17,9 @@ Copy-Item .env.example .env
 
 `.env` 默认使用项目内的 `.auth/storage-state.json` 保存登录态，使用 `downloads/` 保存下载资源，并把本地页面流程保存到 `.lanhu/flows/`。这些运行目录都已加入 `.gitignore`。
 
-Figma 和 Mockplus 默认复用蓝湖登录态；如果项目内存在 `.auth/figma-storage-state.json` 或 `.auth/mockplus-storage-state.json`，程序会自动优先使用对应平台会话，也可以通过环境变量显式指定路径。
+Mockplus 默认复用蓝湖登录态；如果项目内存在 `.auth/mockplus-storage-state.json`，程序会自动优先使用该平台会话，也可以通过环境变量显式指定路径。Figma 使用下述官方 API 认证，不使用浏览器会话。
 
-Figma 还支持官方 REST API：将个人访问令牌保存在本机 `.auth/figma-api-token`（纯文本，仅包含令牌），或用 `FIGMA_ACCESS_TOKEN_FILE` 指定文件。令牌需要 `file_content:read` 权限，并有权读取目标文件。也支持 `FIGMA_ACCESS_TOKEN` 环境变量。请通过本机编辑器或凭据配置保存令牌，不要粘贴进聊天、命令历史或版本库。
+Figma 官方 REST API 认证：将个人访问令牌保存在本机 `.auth/figma-api-token`（纯文本，仅包含令牌），或用 `FIGMA_ACCESS_TOKEN_FILE` 指定文件。令牌需要 `file_content:read` 权限，并有权读取目标文件。也支持 `FIGMA_ACCESS_TOKEN` 环境变量。请通过本机编辑器或凭据配置保存令牌，不要粘贴进聊天、命令历史或版本库。
 
 Figma 页面树和节点图片使用官方 API。API 令牌仅发送给 `https://api.figma.com/v1/`，资源 CDN 下载不携带令牌，认证请求禁止跨域重定向。已返回 403 的 Figma 网页通道停止使用，不再自动切换到浏览器。HTTP 429 的冷却截止时间保存在本机 `.auth/figma-api-cooldown.json`，重启后仍会遵守；API 不可用或令牌失效会直接返回对应错误。
 
@@ -33,15 +33,15 @@ npm run auth
 
 浏览器窗口打开后，手动完成蓝湖账号、短信或企业 SSO 登录，回到终端按 Enter。程序会把 storage state 写入 `.auth/storage-state.json`，不会把 Cookie 或 Token 打到日志中。常驻 MCP 期间页面读取与资源下载复用浏览器、登录上下文和工作标签页，并将页面读取排队；独立登录进程、MCP 重启和单独运行的实测命令各自启动浏览器。
 
-也可以用同一个命令保存 Figma 或 Mockplus 会话：
+也可以用同一个命令保存 Mockplus 会话：
 
 ```powershell
-$env:DESIGN_AUTH_URL = "https://www.figma.com/login"
-$env:DESIGN_AUTH_STORAGE_STATE = "D:\MCP\lanhu-mcp\.auth\figma-storage-state.json"
+$env:DESIGN_AUTH_URL = "https://user.mockplus.cn/signin"
+$env:DESIGN_AUTH_STORAGE_STATE = "D:\MCP\lanhu-mcp\.auth\mockplus-storage-state.json"
 npm run auth
 ```
 
-Mockplus 登录时把 `DESIGN_AUTH_URL` 换成 `https://user.mockplus.cn/signin`，并把保存路径换成 `mockplus-storage-state.json`。
+Figma 不再通过该浏览器登录流程读取设计文件。
 
 ## 构建和启动
 
