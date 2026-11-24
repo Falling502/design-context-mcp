@@ -6,6 +6,7 @@
 
 | 要求 | 本地证据 | 真实 Figma 证据 | 通过条件 |
 | --- | --- | --- | --- |
+| 开发插件 manifest 本机地址合法 | 生成模板/安装包检查、自定义端口 localhost WebSocket 实际握手 | Figma 桌面端重新导入 | allowedDomains 为 none；本机端点仅在 devAllowedDomains，使用 localhost；UI 地址与允许项一致。桌面导入未验证时不得宣称通过 |
 | 默认不调用 403 网页和 REST | 浏览器管理器路由测试 | 目标链接实测的 transport | 无浏览器/API 请求；插件返回实际文件 |
 | 文件/节点/会话/版本准确 | 真 WebSocket/HTTP 协议测试、插件沙箱测试 | fileKey、node ID、revision 记录 | 错文件、错节点、断线旧资源、文件变化均明确失败 |
 | 目录完整，分组与隐藏节点保留 | 分组、隐藏节点目录测试 | 与 Figma 左侧目录逐项核对 | 缺图不删除页面、不返回带图部分成功列表 |
@@ -27,7 +28,7 @@
 5. SVG 图标和原始图片填充由 `design_read_page` / `design_list_assets` 返回的 `figma-plugin:` 内部资源标识交给 `design_download_asset`；它们不是公开网页 URL，必须经过已配对本机插件读取。
 6. 使用真实页面建立流程、读取上下文，记录全部节点 SHA-256。文件内容变化后旧资源标识会失败，需要重新读取页面。
 
-桥接只监听 `127.0.0.1`，可跨 MCP 进程共用；worker 热更新不会终止服务。只有读取与官方导出命令，没有任意 JavaScript 执行或设计修改接口。原始模板在 `figma-plugin/`，已配对文件在 `.lanhu/figma-plugin/`，不要把生成文件分享或提交。
+桥接只监听本机环回地址 `127.0.0.1` 和 `::1`（可用时），不绑定外部网卡。插件通过 `ws://localhost:<port>` 连接，manifest 的 `allowedDomains` 为 `["none"]`，仅 `devAllowedDomains` 允许该开发地址，符合 [Figma manifest 文档](https://developers.figma.com/docs/plugins/manifest/) 的本地开发配置。两个环回地址共享同一个服务和配对认证，避免 Windows 将 localhost 优先解析为 IPv6 导致连接失败。可跨 MCP 进程共用；worker 热更新不会终止服务。只有读取与官方导出命令，没有任意 JavaScript 执行或设计修改接口。原始模板在 `figma-plugin/`，已配对文件在 `.lanhu/figma-plugin/`，不要把生成文件分享或提交。
 
 ## 当前结果
 

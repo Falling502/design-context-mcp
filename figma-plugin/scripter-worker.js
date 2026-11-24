@@ -9,7 +9,7 @@ async function designContextWebWorker(w) {
   function connect() {
     if (!info || !info.fileKey) return;
     clearTimeout(reconnectTimer);
-    ws = new (w.WebSocket || WebSocket)('ws://127.0.0.1:' + config.port + '/plugin?token=' + encodeURIComponent(config.token));
+    ws = new (w.WebSocket || WebSocket)('ws://localhost:' + config.port + '/plugin?token=' + encodeURIComponent(config.token));
     ws.onopen = function () { attempts = 0; ws.send(JSON.stringify({ type: 'FILE_INFO', data: info })); };
     ws.onmessage = function (event) {
       var msg = JSON.parse(event.data);

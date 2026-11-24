@@ -2,7 +2,7 @@
 // correlation adapted from southleft/figma-console-mcp, MIT, pinned in
 // THIRD_PARTY_NOTICES.md. This subset deliberately exposes read/export only.
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { BRIDGE_METHODS, BRIDGE_PROTOCOL, type BridgeFile, type BridgeMethod } from "./figma-bridge-protocol.js";
 
@@ -37,7 +37,7 @@ export async function startFigmaBridge(options: BridgeServerOptions) {
     });
   });
   const authorized = (req: IncomingMessage) => sameToken(req.headers.authorization?.replace(/^Bearer /, ""));
-  const server = createServer(async (req, res) => {
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
     // No CORS or unauthenticated browser control endpoint.
@@ -54,9 +54,11 @@ export async function startFigmaBridge(options: BridgeServerOptions) {
       const result = await sendCommand(fileKey, method, params || {});
       res.end(JSON.stringify({ result }));
     } catch (error) { res.writeHead(409).end(JSON.stringify({ error: error instanceof Error ? error.message : "桥接失败" })); }
-  });
+  };
+  const server = createServer(handleRequest);
+  const ipv6Server = createServer(handleRequest);
   const wss = new WebSocketServer({ noServer: true, maxPayload: options.maxPayload ?? 96 * 1024 * 1024 });
-  server.on("upgrade", (req, socket, head) => {
+  for (const loopbackServer of [server, ipv6Server]) loopbackServer.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
     if (url.pathname !== "/plugin" || !sameToken(url.searchParams.get("token") || undefined)) { socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, ws => wss.emit("connection", ws));
@@ -104,6 +106,18 @@ export async function startFigmaBridge(options: BridgeServerOptions) {
     });
   });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(options.port, "127.0.0.1", () => { server.off("error", reject); resolve(); }); });
+  const port = (server.address() as { port: number }).port;
+  try {
+    // localhost can resolve to ::1 first on Windows. Listen on both loopback
+    // addresses; never use an all-interface address to solve name resolution.
+    await new Promise<void>((resolve, reject) => { ipv6Server.once("error", reject); ipv6Server.listen({ host: "::1", port, ipv6Only: true }, () => { ipv6Server.off("error", reject); resolve(); }); });
+  } catch (error) {
+    if (!["EAFNOSUPPORT", "EADDRNOTAVAIL", "EPROTONOSUPPORT"].includes((error as NodeJS.ErrnoException).code || "")) {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await new Promise<void>(resolve => wss.close(() => resolve()));
+      throw error;
+    }
+  }
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
       if (!alive.has(ws)) { ws.terminate(); continue; }
@@ -113,7 +127,12 @@ export async function startFigmaBridge(options: BridgeServerOptions) {
   }, 25_000);
   heartbeat.unref();
   return {
-    port: (server.address() as { port: number }).port,
-    close: async () => { clearInterval(heartbeat); for (const ws of wss.clients) ws.terminate(); await new Promise<void>(resolve => server.close(() => resolve())); await new Promise<void>(resolve => wss.close(() => resolve())); },
+    port,
+    close: async () => {
+      clearInterval(heartbeat);
+      for (const ws of wss.clients) ws.terminate();
+      await Promise.all([server, ipv6Server].filter(item => item.listening).map(item => new Promise<void>(resolve => item.close(() => resolve()))));
+      await new Promise<void>(resolve => wss.close(() => resolve()));
+    },
   };
 }

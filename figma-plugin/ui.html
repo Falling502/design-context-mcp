@@ -14,7 +14,7 @@ let ws, info, reconnectTimer, attempts = 0, pending = new Set();
 function connect() {
   if (!info || !info.fileKey) return;
   clearTimeout(reconnectTimer);
-  ws = new WebSocket('ws://127.0.0.1:' + config.port + '/plugin?token=' + encodeURIComponent(config.token));
+  ws = new WebSocket('ws://localhost:' + config.port + '/plugin?token=' + encodeURIComponent(config.token));
   ws.onopen = () => { attempts = 0; ws.send(JSON.stringify({type:'FILE_INFO', data:info})); };
   ws.onmessage = event => {
     const msg = JSON.parse(event.data);

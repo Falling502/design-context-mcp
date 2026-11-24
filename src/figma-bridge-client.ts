@@ -68,7 +68,11 @@ export function createFigmaBridgeClient(config: AppConfig) {
     for (const filename of ["manifest.json", "code.js", "ui.html"]) {
       let text = await readFile(join(source, filename), "utf8");
       if (filename === "ui.html") text = text.replace("__BRIDGE_CONFIG__", JSON.stringify({ port: value.port, token: value.token, protocol: BRIDGE_PROTOCOL }));
-      if (filename === "manifest.json") text = text.replaceAll("19431", String(value.port));
+      if (filename === "manifest.json") {
+        const manifest = JSON.parse(text);
+        manifest.networkAccess = { ...manifest.networkAccess, allowedDomains: ["none"], devAllowedDomains: [`ws://localhost:${value.port}`] };
+        text = JSON.stringify(manifest, null, 2) + "\n";
+      }
       await writeFile(join(folder, filename), text, { mode: 0o600 });
     }
     const runtime = (await readFile(join(source, "code.js"), "utf8")).split("// DESKTOP_ENTRY:")[0];

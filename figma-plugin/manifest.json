@@ -7,8 +7,8 @@
   "editorType": ["figma"],
   "documentAccess": "dynamic-page",
   "networkAccess": {
-    "allowedDomains": ["http://127.0.0.1:19431", "ws://127.0.0.1:19431"],
-    "devAllowedDomains": ["http://127.0.0.1:19431", "ws://127.0.0.1:19431"],
+    "allowedDomains": ["none"],
+    "devAllowedDomains": ["ws://localhost:19431"],
     "reasoning": "Read-only local design context and official node exports for the paired MCP. No external relay."
   }
 }

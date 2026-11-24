@@ -195,6 +195,37 @@ describe("Figma plugin read/export bridge (simulated Plugin API, real local sock
     await expect(f.client.command(fileKey, "GET_DOCUMENT")).rejects.toThrow(/仍在处理/);
   });
 
+  it("generates a development-only localhost allowlist matching the actual plugin connection, and repairs old install files", async () => {
+    const f = await fixture({ withPlugin: false });
+    await cp(new URL("../figma-plugin/", import.meta.url), join(f.folder, "figma-plugin"), { recursive: true });
+    const prepared = await f.client.preparePlugin(url);
+    const manifest = JSON.parse(await readFile(prepared.manifestPath, "utf8"));
+    expect(manifest.networkAccess.allowedDomains).toEqual(["none"]);
+    expect(manifest.networkAccess.devAllowedDomains).toEqual([`ws://localhost:${f.port}`]);
+    const ui = await readFile(join(f.folder, ".lanhu", "figma-plugin", "ui.html"), "utf8");
+    expect(ui).toContain("new WebSocket('ws://localhost:' + config.port");
+    expect(ui).not.toContain("ws://127.0.0.1:");
+    const socket = new WebSocket(`ws://localhost:${f.port}/plugin?token=${f.token}`);
+    cleanups.push(async () => { if (socket.readyState !== WebSocket.CLOSED) { const closed = once(socket, "close"); socket.terminate(); await closed; } });
+    socket.on("message", raw => {
+      const message = JSON.parse(raw.toString());
+      if (message.type === "SERVER_HELLO") socket.send(JSON.stringify({ type: "FILE_INFO", data: { fileKey, fileName: "Manifest regression", revision: 0, identitySource: "plugin" } }));
+      if (message.id) socket.send(JSON.stringify({ id: message.id, result: { fileKey, revision: 0, node: { id: "1:2" } } }));
+    });
+    await once(socket, "open");
+    for (let attempt = 0; attempt < 50 && !(await f.client.ensure()).files.length; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+    expect((await f.client.command(fileKey, "GET_NODE", { nodeId: "1:2" })).node.id).toBe("1:2");
+    const ipv4 = await fetch(`http://127.0.0.1:${f.port}/status`, { headers: { authorization: `Bearer ${f.token}` } }).then(response => response.json()) as any;
+    const localhost = await fetch(`http://localhost:${f.port}/status`, { headers: { authorization: `Bearer ${f.token}` } }).then(response => response.json()) as any;
+    expect(localhost.files).toEqual(ipv4.files);
+    expect((await fetch(`http://localhost:${f.port}/status`)).status).toBe(401);
+    const session = (await f.client.ensure()).files[0].session;
+    await writeFile(prepared.manifestPath, JSON.stringify({ networkAccess: { allowedDomains: ["http://127.0.0.1:19431"] } }));
+    const repaired = await f.client.preparePlugin(url);
+    expect(JSON.parse(await readFile(repaired.manifestPath, "utf8")).networkAccess).toEqual(manifest.networkAccess);
+    expect((await f.client.ensure()).files[0].session).toBe(session);
+  });
+
   it("runs the generated Scripter web script with the documented window-worker interface, without showUI or manifest import", async () => {
     const f = await fixture({ withPlugin: false });
     await cp(new URL("../figma-plugin/", import.meta.url), join(f.folder, "figma-plugin"), { recursive: true });
