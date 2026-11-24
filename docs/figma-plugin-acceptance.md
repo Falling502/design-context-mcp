@@ -25,6 +25,8 @@
 
 ## 运行与验证
 
+插件源模板位于 `figma-plugin/design-context/`，与主工作树原有的其他开发插件模板分开；生成安装目录仍为 `.lanhu/figma-plugin/`，已导入 manifest 路径不变。`npm run figma:plugin-setup` 是本通道的明确初始化入口，兼容已有的 `figma:setup` 命名。显式 `FIGMA_TRANSPORT=plugin` 用于选择此通道；`figmaTransportConfigured` 记录是否明确指定，便于与本机其他通道配置共存。
+
 1. `npm install`、`npm run build`、`npm run figma:setup -- "目标 Figma 链接"`。也可调用 MCP 的 `design_figma_bridge_status({url})`。
 2. **网页版**：打开输出的 `web.setupPath`，点击复制完整脚本。在目标文件运行社区 [Scripter](https://www.figma.com/community/plugin/757836922707087381/scripter)，新建脚本、粘贴、运行。弹出的桥接窗口确认当前文件链接；浏览器提示本地网络访问时允许。**桌面版可选入口**：导入 `manifestPath` 并运行 **Design Context Bridge**。
 3. 脚本/插件保持打开。若 Figma 不提供 fileKey，在桥接窗口确认当前文件链接；结果标注 `identitySource: user-confirmed`。Scripter 脚本没有调用 `figma.showUI` 或覆盖 Scripter 自身消息处理；关闭脚本窗口停止连接，断线重连不会重放先前命令。

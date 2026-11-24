@@ -60,7 +60,7 @@ async function fixture(options: { delayMainThread?: number; respond?: boolean; r
   });
   await page.setContent('<iframe id="plugin"></iframe><script>window.addEventListener("message", event => {if (event.data.pluginMessage) window.sendToPlugin(event.data.pluginMessage);});</script>');
   frame = page.frames()[1];
-  runInNewContext(await readFile(join(folder, "figma-plugin", "code.js"), "utf8"), { figma, __html__: "" });
+  runInNewContext(await readFile(join(folder, "figma-plugin", "design-context", "code.js"), "utf8"), { figma, __html__: "" });
   await frame.setContent(html);
   for (const message of waiting.splice(0)) await relay(message);
   if (options.delayMainThread) setTimeout(() => { ready = true; }, options.delayMainThread);

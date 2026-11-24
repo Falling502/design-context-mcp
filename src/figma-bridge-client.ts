@@ -74,7 +74,7 @@ export function createFigmaBridgeClient(config: AppConfig) {
   };
   const preparePlugin = async (targetUrl?: string) => {
     const value = await credentials();
-    const source = join(config.projectRoot, "figma-plugin");
+    const source = join(config.projectRoot, "figma-plugin", "design-context");
     const folder = join(config.projectRoot, ".lanhu", "figma-plugin");
     await mkdir(folder, { recursive: true });
     for (const filename of ["manifest.json", "code.js", "ui.html"]) {

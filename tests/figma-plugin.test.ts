@@ -57,7 +57,7 @@ async function fixture(options: { hidden?: boolean; alter?: (message: any) => an
     base64Encode: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"), on: (name: string, callback: () => void) => { events[name] = callback; },
     ui: { postMessage: (message: any) => { emitted.push(message); if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(options.alter ? options.alter(message) : message)); } },
   };
-  runInNewContext(await readFile(new URL("../figma-plugin/code.js", import.meta.url), "utf8"), { figma, __html__: "" });
+  runInNewContext(await readFile(new URL("../figma-plugin/design-context/code.js", import.meta.url), "utf8"), { figma, __html__: "" });
   const uiSession = "b".repeat(32);
   await figma.ui.onmessage({ type: "IDENTIFY", uiSession });
   await new Promise(resolve => setImmediate(resolve));
