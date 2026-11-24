@@ -44,6 +44,10 @@ try {
       const contextFile = join(reportRoot, `${page.id.replaceAll(':', '-')}-context.json`);
       await writeFile(contextFile, JSON.stringify(context, null, 2));
       item.context = contextFile;
+      item.assetCounts = context.assetCounts;
+      item.hiddenAssets = context.hiddenAssets || [];
+      item.assetScope = 'current-page';
+      item.reserveExportStatus = item.hiddenAssets.length ? 'not-requested' : 'none';
       const fullNode = context.designContext.fullNodeFile ? JSON.parse(await readFile(context.designContext.fullNodeFile.path, 'utf8')) : context.designContext.selectedNode;
       const propertyErrors = [];
       const inspect = node => { for (const error of node?.propertyErrors || []) propertyErrors.push({ nodeId: node.id, ...error }); for (const child of node?.children || []) inspect(child); };
@@ -77,7 +81,9 @@ try {
     report.flowPath = flow.path;
     report.flowContext = (await call('design_get_flow_context', { projectUrl: url, provider: 'figma', includeSidebar: true, pageIds: accepted.slice(0, 2).map(page => page.id) })).json;
   } else report.failures.push({ stage: 'flow', error: 'At least two accepted original-image nodes required' });
-  report.fullFileAccepted = report.pages.length > 0 && report.pages.every(page => page.accepted) && !report.failures.length;
+  report.currentPageImagesAccepted = report.pages.length > 0 && report.pages.every(page => page.accepted) && !report.failures.length;
+  // Current-use downloads do not prove exports of retained hidden reserves.
+  report.fullFileAccepted = report.currentPageImagesAccepted && report.pages.every(page => !page.hiddenAssets?.length);
 } catch (error) { report.failures.push({ stage: 'setup-or-transport', error: error.message }); }
 finally {
   report.finishedAt = new Date().toISOString();

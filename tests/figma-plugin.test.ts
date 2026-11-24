@@ -128,6 +128,99 @@ describe("Figma plugin read/export bridge (simulated Plugin API, real local sock
     expect((page.designContext!.selectedNode as any).children[1].children[0].id).toBe(operand.id);
   });
 
+  it("separates current assets from hidden reserves with exact self/ancestor reasons without removing original layers", async () => {
+    const f = await fixture();
+    const vector = f.nodes.get("1:4"); vector.visible = false;
+    const photo = f.nodes.get("1:5");
+    const group = { id: "1:8", type: "GROUP", name: "备用图标", visible: false, parent: f.nodes.get("1:2"), children: [photo] };
+    photo.parent = group;
+    f.nodes.set(group.id, group);
+    f.nodes.get("1:2").children = [f.nodes.get("1:3"), vector, group];
+    const server = createMcpServer({ config: f.config, manager: f.manager });
+    const call = async (name: string, args: any) => {
+      const result = await (server as any)._registeredTools[name].handler(args, {});
+      expect(result.isError).not.toBe(true);
+      return JSON.parse(result.content[0].text);
+    };
+    const data = await call("design_read_page", { url, provider: "figma", includeAssets: true, maxTextLength: 20 });
+    expect(data.assets.map((a: any) => a.nodeId)).toEqual(["1:2"]);
+    expect(data.hiddenAssets.map((a: any) => a.nodeId).sort()).toEqual(["1:4", "1:5"]);
+    const hiddenIcon = data.hiddenAssets.find((a: any) => a.nodeId === "1:4");
+    expect(hiddenIcon.usage).toBe("hidden-reserve");
+    expect(hiddenIcon.downloadable).toBe(false);
+    expect(hiddenIcon.hiddenReasons).toEqual([{ code: "self-hidden", nodeId: "1:4", nodeName: "icon", nodeType: "VECTOR" }]);
+    expect(data.hiddenAssets.find((a: any) => a.nodeId === "1:5").hiddenReasons).toEqual([{ code: "ancestor-hidden", nodeId: "1:8", nodeName: "备用图标", nodeType: "GROUP" }]);
+    expect(data.hiddenAssets.find((a: any) => a.nodeId === "1:5").downloadable).toBe(true);
+    const reserveFill = data.hiddenAssets.find((a: any) => a.nodeId === "1:5");
+    const fillDownload = await downloadAsset({ manager: f.manager, pageUrl: url, assetUrl: reserveFill.url, config: f.config });
+    expect(await readFile(fillDownload.path)).toEqual(png);
+    expect(fillDownload.sha256).toBe(createHash("sha256").update(png).digest("hex"));
+    expect(data.designContext.layerVisibility).toHaveLength(5);
+    expect(data.designContext.selectedNode.children[1].visible).toBe(false);
+    expect(data.designContext.selectedNode.children[2].children[0].id).toBe("1:5");
+    expect(data.assetCounts).toEqual({ currentPage: 1, hiddenReserve: 2, total: 3 });
+    const listed = await call("design_list_assets", { url, provider: "figma", includeNetworkResources: true });
+    expect(listed.assets).toEqual(data.assets);
+    expect(listed.hiddenAssets).toEqual(data.hiddenAssets);
+    const noAssets = await call("design_read_page", { url, provider: "figma", includeAssets: false, maxTextLength: 100 });
+    expect(noAssets.assets).toEqual([]);
+    expect(noAssets.hiddenAssets).toEqual([]);
+    expect(noAssets.designContext.layerVisibility).toHaveLength(5);
+    expect(vector.visible).toBe(false); expect(group.visible).toBe(false);
+  });
+
+  it("reads a selected hidden descendant as metadata without triggering an image export", async () => {
+    const f = await fixture();
+    f.nodes.get("1:1").visible = false;
+    const server = createMcpServer({ config: f.config, manager: f.manager });
+    const nestedUrl = url.replace("1-2", "1-4");
+    const result = await (server as any)._registeredTools.design_read_page.handler({ url: nestedUrl, provider: "figma", includeAssets: true, maxTextLength: 20000 }, {});
+    expect(result.isError).not.toBe(true);
+    const data = JSON.parse(result.content[0].text);
+    expect(data.assets).toEqual([]);
+    expect(data.hiddenAssets).toHaveLength(2);
+    expect(data.designContext.selectedVisibility.hiddenReasons).toEqual([{ code: "ancestor-hidden", nodeId: "1:1", nodeName: "Module", nodeType: "SECTION" }]);
+    expect(data.imageChecks).toBeUndefined();
+    expect(f.exports).not.toHaveBeenCalled();
+    const exported = await (server as any)._registeredTools.design_export_page.handler({ url: nestedUrl, provider: "figma" }, {});
+    expect(exported.isError).toBe(true);
+    const error = JSON.parse(exported.content[0].text);
+    expect(JSON.parse(error.details)).toMatchObject({ nodeId: "1:4", usage: "hidden-reserve", stage: "before-export", exportAttempted: false });
+    expect(f.exports).not.toHaveBeenCalled();
+  });
+
+  it("classifies disabled image fills separately and keeps a shared enabled fill in current assets", async () => {
+    const f = await fixture();
+    const photo = f.nodes.get("1:5");
+    photo.fills = [
+      { type: "IMAGE", imageHash: "a".repeat(40), visible: false },
+      { type: "IMAGE", imageHash: "a".repeat(40), visible: true },
+      { type: "IMAGE", imageHash: "b".repeat(40), visible: false },
+    ];
+    const page = await f.manager.openPage(url, { figma: { images: "selected" } });
+    const fills = Object.entries(page.assetMetadata!).filter(([, value]) => value.resourceRole === "image-fill");
+    expect(fills).toHaveLength(2);
+    expect(fills.find(([key]) => key.includes("hash=" + "a".repeat(40)))![1].usage).toBe("current-page");
+    expect(fills.find(([key]) => key.includes("hash=" + "b".repeat(40)))![1].hiddenReasons).toEqual([{ code: "fill-hidden", nodeId: photo.id, nodeName: photo.name, nodeType: photo.type }]);
+    expect(page.designContext!.layerVisibility!.find(layer => layer.nodeId === photo.id)!.usage).toBe("current-page");
+    expect((page.designContext!.selectedNode as any).children[2].fills).toEqual(photo.fills);
+  });
+
+  it("reports hidden ancestors outside a directly selected node, and refuses to guess with an old plugin response", async () => {
+    let omitAncestors = false;
+    const f = await fixture({ alter: message => {
+      if (omitAncestors && message.result?.node) delete message.result.ancestors;
+      return message;
+    } });
+    f.nodes.get("1:1").visible = false;
+    f.nodes.get("1:4").visible = false;
+    const nestedUrl = url.replace("1-2", "1-4");
+    const page = await f.manager.openPage(nestedUrl, { figma: { images: "selected" } });
+    expect(page.designContext!.selectedVisibility!.hiddenReasons.map(reason => [reason.code, reason.nodeId])).toEqual([["ancestor-hidden", "1:1"], ["self-hidden", "1:4"]]);
+    omitAncestors = true;
+    await expect(f.manager.openPage(nestedUrl, { figma: { images: "selected" } })).rejects.toThrow(/父级可见性/);
+  });
+
   it("retains hidden pages and fails the whole image list; failed flow writes leave the existing file untouched", async () => {
     const f = await fixture({ hidden: true });
     const page = await f.manager.openPage(url, { figma: { nodeContent: false } });

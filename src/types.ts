@@ -1,6 +1,27 @@
 export type AssetKind = "image" | "svg" | "font" | "background" | "other";
 export type AssetSource = "img" | "svg" | "css-background" | "link" | "network";
 
+export interface HiddenReason {
+  code: "self-hidden" | "ancestor-hidden" | "fill-hidden";
+  nodeId: string;
+  nodeName: string;
+  nodeType: string;
+}
+
+export interface LayerVisibility {
+  nodeId: string;
+  nodeName: string;
+  nodeType: string;
+  ownVisible?: boolean;
+  effectiveVisible: boolean;
+  usage: "current-page" | "hidden-reserve";
+  hiddenReasons: HiddenReason[];
+}
+
+export interface AssetMetadata extends LayerVisibility {
+  resourceRole: "page-image" | "vector-export" | "image-fill";
+}
+
 export interface AssetResponseRecord {
   url: string;
   status: number;
@@ -8,7 +29,7 @@ export interface AssetResponseRecord {
   bytes?: number;
 }
 
-export interface AssetSummary {
+export interface AssetSummary extends Partial<AssetMetadata> {
   id: string;
   url: string;
   kind: AssetKind;
@@ -26,6 +47,7 @@ export interface AssetExtractionInput {
   performanceUrls: string[];
   responses: AssetResponseRecord[];
   assetMimeTypes?: Record<string, string>;
+  assetMetadata?: Record<string, AssetMetadata>;
 }
 
 export interface PageLink {
@@ -52,6 +74,8 @@ export interface PageSummary {
   text: string;
   links: PageLink[];
   assets: AssetSummary[];
+  hiddenAssets?: AssetSummary[];
+  assetCounts?: { currentPage: number; hiddenReserve: number; total: number };
   warnings: string[];
 }
 

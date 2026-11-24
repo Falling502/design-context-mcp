@@ -102,7 +102,14 @@ export function createFigmaBridgeClient(config: AppConfig) {
   };
   const requestAsset = async (raw: string, referer: string): Promise<AssetRequestResult> => {
     const asset = parseBridgeAsset(raw, referer);
-    const value = await command(asset.fileKey, asset.format === "IMAGE" ? "GET_IMAGE" : "EXPORT_NODE", { nodeId: asset.nodeId, session: asset.session, revision: asset.revision, format: asset.format, imageHash: asset.imageHash, maxBytes: config.maxDownloadBytes });
+    let value;
+    try { value = await command(asset.fileKey, asset.format === "IMAGE" ? "GET_IMAGE" : "EXPORT_NODE", { nodeId: asset.nodeId, session: asset.session, revision: asset.revision, format: asset.format, imageHash: asset.imageHash, maxBytes: config.maxDownloadBytes }); }
+    catch (error) {
+      if (asset.format !== "IMAGE" && error instanceof Error && error.message.includes("目标节点或父级已隐藏")) {
+        throw new McpError("ASSET_NOT_ALLOWED", error.message, "该项属于隐藏备用内容；读取 hiddenAssets.hiddenReasons 查看具体层级。当前状态未调用官方导出，不会自动修改图层可见性或替换图片。", JSON.stringify({ nodeId: asset.nodeId, usage: "hidden-reserve", stage: "before-export", exportAttempted: false }));
+      }
+      throw error;
+    }
     const image = value.image;
     if (image?.node?.id !== asset.nodeId || image.format !== asset.format || (asset.format !== "IMAGE" && image.scale !== 1) || (asset.format === "IMAGE" && image.imageHash !== asset.imageHash)) throw new McpError("PROVIDER_MISMATCH", "Figma 导出结果不是所选节点的原图。", "不会用其他节点或缩图替代，请重新读取目标节点。");
     if (typeof image.base64 !== "string" || !image.base64.length || image.base64.length > Math.ceil(config.maxDownloadBytes / 3) * 4) throw new McpError("DOWNLOAD_TOO_LARGE", "Figma 导出图片为空或超过大小限制。", "不会自动缩小图片；检查节点或调整 LANHU_MAX_DOWNLOAD_BYTES。");

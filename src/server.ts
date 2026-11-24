@@ -5,7 +5,7 @@ import { createBrowserManager, type BrowserManager, type BrowserPageOptions, typ
 import { loadConfig, type AppConfig } from "./config.js";
 import { downloadAsset } from "./downloads.js";
 import { errorToJson, McpError } from "./errors.js";
-import { extractAssets, extractJsonAssetUrls, filterAssets } from "./assets.js";
+import { extractAssets, extractJsonAssetUrls, filterAssets, partitionAssets } from "./assets.js";
 import { readPageDom } from "./page-reader.js";
 import { copyableFields } from "./element-inspector.js";
 import { extractSidebar } from "./sidebar.js";
@@ -120,11 +120,12 @@ function readSummary(page: LoadedPage, includeAssets: boolean, includeNetworkRes
     ? extractAssets({
         html: page.html,
         assetMimeTypes: page.assetMimeTypes,
+        assetMetadata: page.assetMetadata,
         performanceUrls: includeNetworkResources ? page.performanceUrls : [],
         responses: includeNetworkResources ? page.responses : [],
       })
     : [];
-  return readPageDom({
+  return { ...readPageDom({
     url: page.url,
     title: page.title,
     text: page.text,
@@ -132,7 +133,7 @@ function readSummary(page: LoadedPage, includeAssets: boolean, includeNetworkRes
     viewport: page.viewport,
     assets,
     maxTextLength,
-  });
+  }), ...partitionAssets(assets, Boolean(page.assetMetadata)) };
 }
 
 function pngDimensions(data: Buffer): { width: number; height: number } | null {
@@ -550,7 +551,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
 
   server.registerTool("design_read_page", {
     title: "读取设计平台页面",
-    description: "统一读取 Lanhu、Figma 或 Mockplus 页面摘要、链接和资源。",
+    description: "统一读取 Lanhu、Figma 或 Mockplus 页面摘要、链接和资源。Figma 保留完整图层及隐藏原因，assets 为当前页面素材，hiddenAssets 为隐藏备用内容；隐藏节点可只读上下文。",
     inputSchema: {
       url: pageUrlSchema,
       provider: providerSchema,
@@ -613,7 +614,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
 
   server.registerTool("design_list_assets", {
     title: "列出设计平台资源",
-    description: "统一发现 Lanhu、Figma 或 Mockplus 页面使用的图片、SVG、字体和图标。",
+    description: "统一发现 Lanhu、Figma 或 Mockplus 页面资源。Figma assets 为当前使用素材，hiddenAssets 为保留隐藏原因的备用内容；完整图层不裁剪。",
     inputSchema: {
       url: pageUrlSchema,
       provider: providerSchema,
@@ -623,9 +624,9 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
   }, async ({ url, provider, kinds, includeNetworkResources }) => safely(async () => withPage(manager, url, async (page) => {
     const resolved = resolveProvider(url, provider);
     const apiAssetUrls = includeNetworkResources ? (page.apiResponses || []).flatMap((response) => extractJsonAssetUrls(response.json)) : [];
-    const assets = extractAssets({ html: page.html, assetMimeTypes: includeNetworkResources ? page.assetMimeTypes : undefined, performanceUrls: includeNetworkResources ? [...page.performanceUrls, ...apiAssetUrls] : [], responses: includeNetworkResources ? page.responses : [] });
-    return { content: [textContent({ provider: resolved, url: page.url, assets: filterAssets(assets, kinds as AssetKind[] | undefined) })] };
-  })));
+    const assets = extractAssets({ html: page.html, assetMimeTypes: includeNetworkResources ? page.assetMimeTypes : undefined, assetMetadata: page.assetMetadata, performanceUrls: includeNetworkResources ? [...page.performanceUrls, ...apiAssetUrls] : [], responses: includeNetworkResources ? page.responses : [] });
+    return { content: [textContent({ provider: resolved, url: page.url, ...partitionAssets(filterAssets(assets, kinds as AssetKind[] | undefined), Boolean(page.assetMetadata)) })] };
+  }, { figma: { images: "selected", nodeContent: true } })));
 
   server.registerTool("design_download_asset", {
     title: "下载设计平台资源",

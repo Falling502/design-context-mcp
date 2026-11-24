@@ -95,7 +95,15 @@ async function execute(method, params) {
     if (figma.loadAllPagesAsync) await figma.loadAllPagesAsync();
     result = { name: figma.root.name, document: serializeNode(figma.root, false) };
   } else if (method === "GET_NODE") {
-    result = { node: serializeNode(await getNode(params.nodeId), params.full !== false) };
+    var selected = await getNode(params.nodeId);
+    var ancestors = [], parentNode = selected.parent;
+    while (parentNode) {
+      var parentInfo = { id: parentNode.id, name: parentNode.name, type: parentNode.type };
+      if (typeof parentNode.visible === "boolean") parentInfo.visible = parentNode.visible;
+      ancestors.unshift(parentInfo);
+      parentNode = parentNode.parent;
+    }
+    result = { node: serializeNode(selected, params.full !== false), ancestors: ancestors };
   } else if (method === "EXPORT_NODE" || method === "GET_IMAGE") {
     var node = await getNode(params.nodeId);
     var bytes, format, mimeType;
@@ -106,7 +114,7 @@ async function execute(method, params) {
       // screenshot or fall back to another node when exportAsync fails.
       var ancestor = node;
       while (ancestor && ancestor.type !== "DOCUMENT") {
-        if (ancestor.visible === false) throw new Error("目标节点或父级已隐藏，无法提取原图：" + node.id);
+        if (ancestor.visible === false) throw new Error("目标节点或父级已隐藏，无法提取原图：" + node.id + "；隐藏层：" + ancestor.name + " (" + ancestor.id + ")；导出前检查，未调用 exportAsync");
         ancestor = ancestor.parent;
       }
       format = params.format;

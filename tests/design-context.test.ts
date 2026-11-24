@@ -21,4 +21,16 @@ describe("large Figma context", () => {
       expect((context as any).selectedNode.children[0].url).toContain("node-id=12-34");
     } finally { await rm(root, { recursive: true, force: true }); }
   });
+
+  it("retains hidden original layers and visibility reasons when the full node is stored on disk", async () => {
+    const root = await mkdtemp(join(tmpdir(), "figma-hidden-context-"));
+    try {
+      const selectedNode = { id: "1:2", name: "Screen", type: "FRAME", children: [{ id: "1:3", name: "备用", visible: false, characters: "保留原文".repeat(300000) }] };
+      const layerVisibility = [{ nodeId: "1:3", nodeName: "备用", nodeType: "TEXT", ownVisible: false, effectiveVisible: false, usage: "hidden-reserve", hiddenReasons: [{ code: "self-hidden", nodeId: "1:3", nodeName: "备用", nodeType: "TEXT" }] }];
+      const context = await deliverDesignContext({ url: "https://www.figma.com/design/file/Test?node-id=1-2", designContext: { source: "figma-local-plugin", selectedNodeId: "1:2", selectedNode, layerVisibility } } as any, root);
+      expect(context!.contentComplete).toBe(false);
+      expect(context!.layerVisibility).toEqual(layerVisibility);
+      expect(JSON.parse(await readFile((context as any).fullNodeFile.path, "utf8"))).toEqual(selectedNode);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 });

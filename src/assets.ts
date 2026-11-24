@@ -91,7 +91,9 @@ export function extractAssets(input: AssetExtractionInput): AssetSummary[] {
       mimeType,
       bytes: response?.bytes,
       source,
-      downloadable: true,
+      downloadable: !(input.assetMetadata?.[url]?.usage === "hidden-reserve" && input.assetMetadata[url].resourceRole !== "image-fill"),
+      ...(input.assetMetadata?.[url]?.usage === "hidden-reserve" ? { warnings: [input.assetMetadata[url].resourceRole === "image-fill" ? "隐藏备用填充：仅按明确请求读取原始图片字节，不属于当前页面素材。" : "隐藏备用内容：当前可见状态不自动导出；完整图层和隐藏原因已保留。"] } : {}),
+      ...input.assetMetadata?.[url],
     });
   };
 
@@ -157,4 +159,11 @@ export function extractJsonAssetUrls(value: unknown, limit = 500): string[] {
 export function filterAssets(assets: AssetSummary[], kinds?: AssetKind[]): AssetSummary[] {
   if (!kinds || kinds.length === 0) return assets;
   return assets.filter((asset) => kinds.includes(asset.kind));
+}
+
+export function partitionAssets(assets: AssetSummary[], classified = assets.some(asset => asset.usage !== undefined)) {
+  if (!classified) return { assets };
+  const current = assets.filter(asset => asset.usage !== "hidden-reserve");
+  const hiddenAssets = assets.filter(asset => asset.usage === "hidden-reserve");
+  return { assets: current, hiddenAssets, assetCounts: { currentPage: current.length, hiddenReserve: hiddenAssets.length, total: assets.length } };
 }

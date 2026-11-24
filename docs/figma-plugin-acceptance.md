@@ -4,6 +4,8 @@
 
 ## 验收矩阵（测试前定义）
 
+2026-11-24 新分类验收：完整 selectedNode 图层不修改/不裁剪；每层记录自身与祖先的 visible=false 原因；assets 只包含当前使用素材，hiddenAssets 完整列出隐藏备用资源及原因；同图不同填充/父级隐藏准确区分；直接读取隐藏节点仍可取得完整上下文且不自动导出；可见页面原图必须下载校验；显式导出隐藏节点及带图的完整页面列表仍保持明确失败；大节点落盘保留全部图层和分类元信息。测试覆盖模拟 Plugin API 与真实生产 stdio，两类证据分开。
+
 | 要求 | 本地证据 | 真实 Figma 证据 | 通过条件 |
 | --- | --- | --- | --- |
 | 桌面插件初始化不静默卡住 | 真实 Chromium iframe 的主线程消息中继测试（含 source 为 null、启动时序、错误会话消息）；受限 fileKey getter 测试 | Figma 桌面插件实际出现文件身份/连接状态 | 接收当前初始化会话的消息，不依赖 Figma 未保证的 event.source；初始化超时给出原因/重试入口，fileKey 不可读时允许明确确认链接 |
@@ -67,3 +69,15 @@
 合并保护快照和暂存快照保留在本机；136 个非重叠原有文件哈希一致，包含原插件模板与 output，重叠改动保持未提交。保留功能工作树以支持当前已导入的插件路径。本次仅本地合并，没有推送。完整原图验收仍有 1 张隐藏画板、13 个隐藏素材失败，保持未通过状态。回退时使用保护快照和明确的逆向补丁，不能对有本地改动的主目录执行强制重置。
 
 查阅的公开社区插件 `sonnylazuardi/cursor-talk-to-figma-mcp`（`ddd90f3a6d454ea0b2fc29f1b084f50fd062b880`）在 `filterFigmaNode` 明确过滤 VECTOR，并删减节点属性，因此未把其输出用作完整节点提取。Scripter 的脚本直接使用真实 Plugin API，避免这个过滤器。Scripter 参考提交为 `2e0444a5976c28fee0f112356f144cfe4113bcb6`，见其 `src/common/scripter-env.d.ts`、`src/app/example-scripts.ts` 的窗口 worker 接口；公开插件当前版本仍需实测核对。
+
+## 完整图层与隐藏备用内容（2026-11-24）
+
+用户确认新的提取方式后，`design_read_page` / `design_list_assets` 在插件通道返回 `assets`（当前素材）、`hiddenAssets`（隐藏备用内容）及 `assetCounts`。图层树保留全部原始节点和父子顺序，另附 `designContext.layerVisibility`，每层都记录 `ownVisible`（平台提供时）、`effectiveVisible`、`usage` 和 `hiddenReasons`。`selectedVisibility` 包含所选子树之外的隐藏父级。原因记录对应图层 ID、名称、类型，区分 `self-hidden`、`ancestor-hidden` 和资源的 `fill-hidden`，不根据名称或导出是否成功猜测分类。
+
+例如目标页的 `638:2094 Union` 自身开启，但父级 `638:2093 放大镜` 隐藏，因此完整节点和资源标识仍保留，资源归 `hiddenAssets`，原因是 `ancestor-hidden` 并指向 `638:2093`。直接按 Union 的链接读取也返回同一原因，不自动导出。隐藏的 SVG/PNG 标明 `downloadable: false`，显式导出返回 `ASSET_NOT_ALLOWED`，详情说明 `stage: before-export`、`exportAttempted: false`。隐藏填充的原始字节仍可按明确请求读取；能下载不代表当前正在使用。同图在同一节点存在启用填充时按资源去重为当前素材，原始 fills 记录不变。
+
+`includeAssets: false` 仍提供完整图层及可见性，但不列素材、不导图。大节点的全部原始 JSON 落盘时继续保留分类信息。隐藏画板仍保留在目录中；带图全量列表及流程保存的严格原图检查继续生效。本次分类的验收与全文件所有内容导出分开记录，不将保留但未导出的隐藏内容计为下载通过。
+
+本地回归 152 项通过，3 项 live 测试未启用；新增用例验证自身/多级祖先/填充隐藏、去重、隐藏原始图片下载、直接子节点父级信息、旧插件缺祖先时明确失败、大节点原文保留，以及全量带图/流程失败仍不写文件。真实验证脚本为 `node scripts/verify-figma-visibility.mjs "准确画板 URL"`，通过生产 stdio 检查全部当前素材的下载散列、完整原始树不变、直接隐藏子节点原因、隐藏画板上下文和同会话稳定性，不调用 REST 或截图通道。
+
+真实分类验收通过，证据在功能工作树 `.lanhu/acceptance/figma-visibility-2026-11-24T10-33-08-997Z/report.json`：638:2082 的 179 个图层全部保留，其中 35 层有隐藏原因；86 项资源分为 69 项当前素材和 17 项隐藏备用内容，69 项当前素材逐张下载并核对 SHA-256。此前下载成功的 4 张隐藏原始填充本次正确归入备用内容，所以当前素材数量从旧报告的 73 变为 69，并非丢失资源。直接读取 `I638:2088;7:560;1:209` 保留自身开启且父级 Battery 关闭的准确原因；显式导出在 exportAsync 前拒绝。19 个画板含隐藏画板 609:1575，隐藏画板上下文可正常读取；对照读取的完整原始 JSON 相同。整轮 78 次调用、约 133 秒，插件会话保持，无 REST/截图工具调用。此报告的 `accepted: true` 仅指上述分类范围，`fullFileImageAcceptance: false` 明确保留，不把隐藏内容计为导出通过。

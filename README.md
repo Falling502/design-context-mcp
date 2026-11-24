@@ -197,6 +197,20 @@ Figma 将 CANVAS/SECTION/GROUP 保留为分组，列出各分组下首层 FRAME/
 
 插件模式按操作读取当前设计，没有旧网络响应回放；文件变化使旧资源失效，需要重新读取。REST 模式的成功结构和导出响应缓存 5 分钟，图片字节仍重新下载验证。`design_read_page` 返回实际通道的结构化节点，不宣称读取了网页 DOM；`design_capture_page` 在 Figma 模式明确报不支持。插件尚需目标文件实测的全量报告才能认定真实验收通过，协议模拟与构建成功不能替代。
 
+Figma 插件通道的 `design_read_page` 和 `design_list_assets` 明确区分当前素材与隐藏备用内容，完整图层保留在 `designContext.selectedNode`（大节点为 `fullNodeFile`）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `assets` | 当前页面启用的素材；`usage: "current-page"` |
+| `hiddenAssets` | 隐藏备用素材；`usage: "hidden-reserve"`，保留资源标识和 `hiddenReasons` |
+| `assetCounts` | `currentPage`、`hiddenReserve`、`total`，按资源标识去重后的数量 |
+| `designContext.layerVisibility` | 原始子树每层的自身可见性、继承后的可见性和隐藏原因；不是删减后的图层树 |
+| `designContext.selectedVisibility` | 所选节点的有效可见性，包含所选子树以外的隐藏父级 |
+
+每条 `hiddenReasons` 都记录原因及对应图层的 ID、名称和类型：`self-hidden` 为节点自身关闭，`ancestor-hidden` 为具体父级关闭，`fill-hidden` 为图片填充关闭。资源的 `resourceRole` 区分页面原图 `page-image`、独立矢量导出 `vector-export` 和原始填充图片 `image-fill`。同一节点的同一填充图片若另有启用实例，仍归当前素材；原始填充列表保留全部记录。
+
+隐藏节点可正常读取完整上下文，不自动导图。隐藏 PNG/SVG 标记 `downloadable: false`；显式下载时在调用 `exportAsync` 前报 `ASSET_NOT_ALLOWED`，不会修改设计可见性。隐藏填充的原始字节仍可按明确请求下载，保持归类为备用内容。`includeAssets: false` 不生成资源清单，仍提供完整图层及可见性说明。此分类不把隐藏内容导出失败改成通过；全量带图页面列表和流程原图校验仍遵守原标准。安装这次插件代码更新后需重新运行一次插件，普通状态检查不会重复改写安装文件。
+
 摹客（Mockplus）的页面图片来自其设计模块接口的 `thumbURL` 或该页面自身的 `imageURL`。`imageURL` 是平台原始页面图片，不是浏览器截图。本适配器支持的是 `app.mockplus.cn`，不代表已支持墨刀。
 
 历史报告（2026-10-20）记录蓝湖和摹客逐页原图验收通过；Figma 此前受 HTTP 429 限制，旧诊断和导出记录不算配额恢复后的验收。只有新的全量实时报告能作为 Figma 完成依据。目标平台是蓝湖、Figma、摹客（Mockplus），不包含墨刀。

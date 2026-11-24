@@ -4,7 +4,7 @@ import { chromium, request, type APIRequestContext, type APIResponse, type Brows
 import type { AppConfig } from "./config.js";
 import { McpError } from "./errors.js";
 import { assertTrustedAssetUrl, assertTrustedDesignPageUrl } from "./security.js";
-import type { ApiJsonResponse, AssetResponseRecord, PageLink } from "./types.js";
+import type { ApiJsonResponse, AssetResponseRecord, AssetMetadata, LayerVisibility, PageLink } from "./types.js";
 import { assertProviderUrl, detectProvider, isProviderNavigationApi, navigationWaitUntil, normalizeProviderUrl } from "./providers/registry.js";
 import { createFigmaApiClient } from "./providers/figma-api.js";
 import { createFigmaBridgeClient } from "./figma-bridge-client.js";
@@ -34,9 +34,12 @@ export interface LoadedPage {
     selectedNode: unknown;
     selectedNodeImage?: { nodeId: string; sourceUrl: string };
     assetExclusions?: Array<{ nodeId: string; ownerNodeId: string; reason: "boolean-operand" }>;
+    selectedVisibility?: LayerVisibility;
+    layerVisibility?: LayerVisibility[];
     plugin?: { fileKey: string; session: string; revision: number; identitySource: "plugin" | "user-confirmed"; schema: "figma-plugin-api" };
   };
   assetMimeTypes?: Record<string, string>;
+  assetMetadata?: Record<string, AssetMetadata>;
   listElements(limit?: number, offset?: number): ReturnType<typeof listElements>;
   inspectElement(input: ElementTarget): ReturnType<typeof inspectElement>;
   inspectElements(layerIds: string[], copyFields?: CopyField[]): ReturnType<typeof inspectElements>;
