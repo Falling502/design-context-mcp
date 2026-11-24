@@ -58,13 +58,15 @@ async function fixture(options: { hidden?: boolean; alter?: (message: any) => an
     ui: { postMessage: (message: any) => { emitted.push(message); if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(options.alter ? options.alter(message) : message)); } },
   };
   runInNewContext(await readFile(new URL("../figma-plugin/code.js", import.meta.url), "utf8"), { figma, __html__: "" });
+  const uiSession = "b".repeat(32);
+  await figma.ui.onmessage({ type: "IDENTIFY", uiSession });
   await new Promise(resolve => setImmediate(resolve));
   if (options.withPlugin !== false) {
     ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/plugin?token=${token}`);
     ws.on("message", raw => {
       const message = JSON.parse(raw.toString());
       if (message.type === "SERVER_HELLO") figma.ui.postMessage({ type: "FILE_INFO", data: { fileKey, fileName: root.name, revision: 0, identitySource: "plugin" } });
-      if (message.id) void figma.ui.onmessage({ ...message, type: "COMMAND" });
+      if (message.id) void figma.ui.onmessage({ ...message, type: "COMMAND", uiSession });
     });
     await once(ws, "open");
     for (let attempt = 0; attempt < 30; attempt++) {

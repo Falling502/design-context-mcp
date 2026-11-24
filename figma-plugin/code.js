@@ -9,7 +9,11 @@ var revision = 0;
 var confirmedFileKey = null;
 var identitySource = "plugin";
 var activeRequest = false;
-function fileKey() { return figma.fileKey || confirmedFileKey; }
+function automaticFileKey() {
+  // Some development plugins cannot read this restricted getter.
+  try { return figma.fileKey || null; } catch (_) { return null; }
+}
+function fileKey() { return automaticFileKey() || confirmedFileKey; }
 function fileInfo() {
   return { fileKey: fileKey(), fileName: figma.root.name, revision: revision, identitySource: identitySource };
 }
@@ -120,9 +124,10 @@ var receive = async function (msg) {
   if (msg.type === "IDENTIFY") {
     try {
       if (msg.fileKey && !/^[A-Za-z0-9_-]+$/.test(msg.fileKey)) throw new Error("文件标识格式无效");
-      if (figma.fileKey && msg.fileKey && figma.fileKey !== msg.fileKey) throw new Error("粘贴的链接与当前文件不一致");
+      var actualFileKey = automaticFileKey();
+      if (actualFileKey && msg.fileKey && actualFileKey !== msg.fileKey) throw new Error("粘贴的链接与当前文件不一致");
       confirmedFileKey = msg.fileKey || confirmedFileKey;
-      identitySource = figma.fileKey ? "plugin" : "user-confirmed";
+      identitySource = actualFileKey ? "plugin" : "user-confirmed";
       emit({ type: "FILE_INFO", data: fileInfo() });
     } catch (error) { emit({ type: "IDENTITY_ERROR", error: String(error.message || error) }); }
     return;
@@ -148,5 +153,17 @@ return { receive: receive, close: function () { if (figma.off) figma.off("docume
 
 // DESKTOP_ENTRY: the same read-only runtime is also used in Scripter on web.
 figma.showUI(__html__, { width: 380, height: 330, themeColors: true });
-var runtime = createDesignContextBridge(figma, function (message) { figma.ui.postMessage(message); });
-figma.ui.onmessage = runtime.receive;
+var uiSession = null;
+var runtime, startupError;
+function sendToUI(message) {
+  if (uiSession) figma.ui.postMessage(Object.assign({}, message, { uiSession: uiSession }));
+}
+figma.ui.onmessage = function (message) {
+  if (!message || typeof message !== "object") return;
+  if (message.type === "IDENTIFY" && /^[a-f0-9]{32}$/.test(message.uiSession || "")) uiSession = message.uiSession;
+  if (!uiSession || message.uiSession !== uiSession) return;
+  if (startupError) sendToUI({ type: "IDENTITY_ERROR", error: "插件初始化失败：" + startupError });
+  else if (runtime) return runtime.receive(message);
+};
+try { runtime = createDesignContextBridge(figma, sendToUI); }
+catch (error) { startupError = String(error.message || error); }
