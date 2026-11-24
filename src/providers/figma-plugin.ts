@@ -37,7 +37,8 @@ export function createFigmaPluginProvider(config: AppConfig, bridge: FigmaBridge
       page.links = sidebar.pages.map(item => ({ href: item.pageUrl, text: item.name }));
       page.assetMimeTypes = {};
       for (const imageUrl of Object.values(images)) { page.performanceUrls.push(imageUrl); page.assetMimeTypes[imageUrl] = "image/png"; }
-      const addNodeAssets = (node: any) => {
+      const assetExclusions: NonNullable<NonNullable<LoadedPage["designContext"]>["assetExclusions"]> = [];
+      const addNodeAssets = (node: any, booleanOwner?: string) => {
         if (mode === "none") return;
         for (const fill of Array.isArray(node.fills) ? node.fills : []) if (fill.type === "IMAGE" && typeof fill.imageHash === "string") {
           const asset = makeAsset(node.id, "IMAGE", fill.imageHash);
@@ -45,14 +46,19 @@ export function createFigmaPluginProvider(config: AppConfig, bridge: FigmaBridge
           page.assetMimeTypes![asset] = "image/*";
         }
         if (["VECTOR", "BOOLEAN_OPERATION", "ELLIPSE", "STAR", "POLYGON", "LINE"].includes(node.type) || (Array.isArray(node.exportSettings) && node.exportSettings.some((setting: any) => setting.format === "SVG"))) {
-          const asset = makeAsset(node.id, "SVG"); page.performanceUrls.push(asset); page.assetMimeTypes![asset] = "image/svg+xml";
+          if (booleanOwner) assetExclusions.push({ nodeId: node.id, ownerNodeId: booleanOwner, reason: "boolean-operand" });
+          else { const asset = makeAsset(node.id, "SVG"); page.performanceUrls.push(asset); page.assetMimeTypes![asset] = "image/svg+xml"; }
         }
-        for (const child of Array.isArray(node.children) ? node.children : []) addNodeAssets(child);
+        // Boolean operands remain in full node JSON and retain original
+        // image fills. The Boolean icon has its own exact official SVG;
+        // its construction paths are not independent rendered resources.
+        const owner = booleanOwner || (node.type === "BOOLEAN_OPERATION" ? node.id : undefined);
+        for (const child of Array.isArray(node.children) ? node.children : []) addNodeAssets(child, owner);
       };
       if (selected) addNodeAssets(selected);
       const finalSidebar = extractFigmaSidebar({ page });
       page.text = JSON.stringify({ source: "figma-local-plugin", fileKey, revision: snapshot.revision, pages: finalSidebar.pages, selectedNode: selected ?? null });
-      page.designContext = { source: "figma-local-plugin", selectedNodeId: nodeId || null, selectedNode: selected ?? null, ...(nodeId && images[nodeId] ? { selectedNodeImage: { nodeId, sourceUrl: images[nodeId] } } : {}), plugin: { fileKey, session: snapshot.session, revision: snapshot.revision, identitySource: snapshot.identitySource, schema: "figma-plugin-api" } };
+      page.designContext = { source: "figma-local-plugin", selectedNodeId: nodeId || null, selectedNode: selected ?? null, ...(nodeId && images[nodeId] ? { selectedNodeImage: { nodeId, sourceUrl: images[nodeId] } } : {}), ...(assetExclusions.length ? { assetExclusions } : {}), plugin: { fileKey, session: snapshot.session, revision: snapshot.revision, identitySource: snapshot.identitySource, schema: "figma-plugin-api" } };
       return page;
     },
   };

@@ -9,6 +9,7 @@ var revision = 0;
 var confirmedFileKey = null;
 var identitySource = "plugin";
 var activeRequest = false;
+var nodeReferences = new Map();
 function automaticFileKey() {
   // Some development plugins cannot read this restricted getter.
   try { return figma.fileKey || null; } catch (_) { return null; }
@@ -33,6 +34,9 @@ var fields = [
   "componentProperties", "componentPropertyDefinitions", "variantProperties", "exportSettings", "reactions", "vectorPaths", "booleanOperation"
 ];
 function serializeNode(n, full) {
+  // Keep the actual discovered node, including nested instance-child IDs.
+  // Resolving those IDs again can require an unavailable Figma connection.
+  nodeReferences.set(n.id, n);
   var result = { id: n.id, type: n.type === "PAGE" ? "CANVAS" : n.type, name: n.name };
   var errors = [];
   for (var i = 0; i < fields.length; i++) {
@@ -64,8 +68,11 @@ function serializeNode(n, full) {
 }
 async function getNode(id) {
   if (!/^I?\d+:\d+(?:;\d+:\d+)*$/.test(id || "")) throw new Error("必须提供准确 node ID");
-  var node = figma.getNodeByIdAsync ? await figma.getNodeByIdAsync(id) : figma.getNodeById(id);
+  var node = nodeReferences.get(id);
+  if (node && node.removed === true) { nodeReferences.delete(id); node = null; }
+  if (!node) node = figma.getNodeByIdAsync ? await figma.getNodeByIdAsync(id) : figma.getNodeById(id);
   if (!node || node.id !== id) throw new Error("目标节点不存在：" + id);
+  nodeReferences.set(id, node);
   return node;
 }
 function assertUnchanged(expected) {
@@ -142,13 +149,14 @@ var receive = async function (msg) {
 // Dynamic-page plugins need all pages loaded before documentchange listeners.
 function documentChanged() {
     revision++;
+    nodeReferences.clear();
     emit({ type: "DOCUMENT_CHANGE", revision: revision });
 }
 Promise.resolve().then(function () { if (figma.loadAllPagesAsync) return figma.loadAllPagesAsync(); }).then(function () {
   figma.on("documentchange", documentChanged);
   emit({ type: "FILE_INFO", data: fileInfo() });
 }).catch(function (error) { emit({ type: "IDENTITY_ERROR", error: String(error.message || error) }); });
-return { receive: receive, close: function () { if (figma.off) figma.off("documentchange", documentChanged); } };
+return { receive: receive, close: function () { nodeReferences.clear(); if (figma.off) figma.off("documentchange", documentChanged); } };
 }
 
 // DESKTOP_ENTRY: the same read-only runtime is also used in Scripter on web.

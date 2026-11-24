@@ -25,7 +25,7 @@ async function fixture(options: { delayMainThread?: number; respond?: boolean; r
   const folder = await mkdtemp(join(tmpdir(), "figma-ui-test-"));
   cleanups.push(() => rm(folder, { recursive: true, force: true }));
   const token = randomBytes(32).toString("hex");
-  const bridge = await startFigmaBridge({ port: 0, token });
+  const bridge = await startFigmaBridge({ port: 0, token, heartbeatMs: 50 });
   cleanups.push(() => bridge.close());
   const credentials = join(folder, "bridge.json");
   await writeFile(credentials, JSON.stringify({ port: bridge.port, token }));
@@ -74,6 +74,7 @@ describe("shipped Figma desktop plugin UI", () => {
     expect((await f.client.ensure()).files[0].fileKey).toBe("ui-test-file");
     const result = await f.client.command("ui-test-file", "GET_NODE", { nodeId: "1:2" });
     expect(result.node.characters).toBe("Exact text");
+    await expect.poll(async () => (await f.client.ensure()).files[0]?.heartbeats?.applicationPongs).toBeGreaterThan(0);
     expect(f.errors).toEqual([]);
     await f.frame.evaluate(() => window.dispatchEvent(new MessageEvent("message", { data: { pluginMessage: { type: "IDENTITY_ERROR", uiSession: "wrong-session", error: "Unsolicited error" } }, source: null })));
     expect(await f.frame.locator("#status").innerText()).toMatch(/已连接本机 MCP/);

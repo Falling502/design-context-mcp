@@ -1,6 +1,6 @@
 // Protocol/Plugin API simulation, NOT evidence of a live Figma file.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -26,11 +26,11 @@ const url = `https://www.figma.com/design/${fileKey}/Test?node-id=1-2`;
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { hidden?: boolean; alter?: (message: any) => any; withPlugin?: boolean; timeoutMs?: number } = {}) {
+async function fixture(options: { hidden?: boolean; alter?: (message: any) => any; withPlugin?: boolean; timeoutMs?: number; heartbeatMs?: number; applicationHeartbeat?: boolean } = {}) {
   const folder = await mkdtemp(join(tmpdir(), "figma-plugin-test-"));
   cleanups.push(() => rm(folder, { recursive: true, force: true }));
   const token = randomBytes(32).toString("hex");
-  const bridge = await startFigmaBridge({ port: 0, token, timeoutMs: options.timeoutMs });
+  const bridge = await startFigmaBridge({ port: 0, token, timeoutMs: options.timeoutMs, heartbeatMs: options.heartbeatMs });
   cleanups.push(() => bridge.close());
   const credentials = join(folder, "bridge.json");
   await writeFile(credentials, JSON.stringify({ token, port: bridge.port }));
@@ -62,9 +62,10 @@ async function fixture(options: { hidden?: boolean; alter?: (message: any) => an
   await figma.ui.onmessage({ type: "IDENTIFY", uiSession });
   await new Promise(resolve => setImmediate(resolve));
   if (options.withPlugin !== false) {
-    ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/plugin?token=${token}`);
+    ws = new WebSocket(`ws://127.0.0.1:${bridge.port}/plugin?token=${token}`, { autoPong: !options.applicationHeartbeat });
     ws.on("message", raw => {
       const message = JSON.parse(raw.toString());
+      if (message.type === "PING" && options.applicationHeartbeat) ws!.send(JSON.stringify({ type: "PONG" }));
       if (message.type === "SERVER_HELLO") figma.ui.postMessage({ type: "FILE_INFO", data: { fileKey, fileName: root.name, revision: 0, identitySource: "plugin" } });
       if (message.id) void figma.ui.onmessage({ ...message, type: "COMMAND", uiSession });
     });
@@ -112,6 +113,19 @@ describe("Figma plugin read/export bridge (simulated Plugin API, real local sock
     }
     expect(f.nodes.get("1:2").width).toBe(3000);
     expect(f.nodes.get("1:2").visible).toBe(true);
+  });
+
+  it("exports a boolean icon under its own ID and describes its construction paths without advertising them as independent SVGs", async () => {
+    const f = await fixture();
+    const icon = f.nodes.get("1:4");
+    icon.type = "BOOLEAN_OPERATION";
+    const operand = { id: "1:7", type: "VECTOR", name: "Construction path", visible: true, parent: icon, fills: [{ type: "IMAGE", imageHash: "a".repeat(40) }] };
+    icon.children = [operand]; f.nodes.set(operand.id, operand);
+    const page = await f.manager.openPage(url);
+    expect(page.performanceUrls.filter(asset => asset.includes(".svg?")).map(asset => parseBridgeAsset(asset).nodeId)).toEqual([icon.id]);
+    expect(page.performanceUrls.some(asset => asset.includes(".image?") && parseBridgeAsset(asset).nodeId === operand.id)).toBe(true);
+    expect(page.designContext?.assetExclusions).toEqual([{ nodeId: operand.id, ownerNodeId: icon.id, reason: "boolean-operand" }]);
+    expect((page.designContext!.selectedNode as any).children[1].children[0].id).toBe(operand.id);
   });
 
   it("retains hidden pages and fails the whole image list; failed flow writes leave the existing file untouched", async () => {
@@ -175,6 +189,14 @@ describe("Figma plugin read/export bridge (simulated Plugin API, real local sock
     await expect(other.command("wrong-file", "GET_DOCUMENT")).rejects.toThrow(/未连接/);
   });
 
+  it("keeps an active native relay connected using application heartbeats when control pongs are unavailable", async () => {
+    const f = await fixture({ heartbeatMs: 30, applicationHeartbeat: true });
+    const initial = (await f.client.ensure()).files[0].session;
+    await new Promise(resolve => setTimeout(resolve, 180));
+    expect((await f.client.ensure()).files[0]?.session).toBe(initial);
+    expect((await f.client.command(fileKey, "GET_NODE", { nodeId: "1:2", full: false })).node.id).toBe("1:2");
+  });
+
   it("preserves exact instance-child IDs when downloading icons", async () => {
     const f = await fixture();
     const nestedId = "I1:20;3:40";
@@ -184,6 +206,26 @@ describe("Figma plugin read/export bridge (simulated Plugin API, real local sock
     const asset = page.performanceUrls.find(value => value.includes(".svg?"))!;
     expect(parseBridgeAsset(asset).nodeId).toBe(nestedId);
     expect((await f.manager.requestAsset(asset, url)).body).toEqual(svg);
+  });
+
+  it("exports discovered instance children without another asynchronous ID resolution, and invalidates references on changes", async () => {
+    const f = await fixture();
+    const nestedId = "I1:20;3:40;5:60";
+    const vector = f.nodes.get("1:4");
+    f.nodes.delete(vector.id); vector.id = nestedId; f.nodes.set(nestedId, vector);
+    const lookup = vi.fn(async (id: string) => {
+      if (id === nestedId) throw new Error("Unable to establish connection to Figma after 10 seconds");
+      return f.nodes.get(id);
+    });
+    f.figma.getNodeByIdAsync = lookup;
+    const page = await f.manager.openPage(url);
+    const asset = page.performanceUrls.find(value => value.includes(".svg?"))!;
+    expect(parseBridgeAsset(asset).nodeId).toBe(nestedId);
+    expect((await f.manager.requestAsset(asset, url)).body).toEqual(svg);
+    expect(lookup).not.toHaveBeenCalledWith(nestedId);
+    f.events.documentchange();
+    await expect(f.client.command(fileKey, "GET_NODE", { nodeId: nestedId, full: false })).rejects.toThrow(/Unable to establish/);
+    expect(lookup).toHaveBeenCalledWith(nestedId);
   });
 
   it("does not resolve a pending request with a response from another connected file", async () => {
@@ -205,6 +247,11 @@ describe("Figma plugin read/export bridge (simulated Plugin API, real local sock
     expect(manifest.networkAccess.allowedDomains).toEqual(["none"]);
     expect(manifest.networkAccess.devAllowedDomains).toEqual([`ws://localhost:${f.port}`]);
     const ui = await readFile(join(f.folder, ".lanhu", "figma-plugin", "ui.html"), "utf8");
+    const installFiles = ["manifest.json", "code.js", "ui.html", "web-scripter.js", "web-setup.html"].map(name => join(f.folder, ".lanhu", "figma-plugin", name));
+    const beforeStatus = await Promise.all(installFiles.map(async path => (await stat(path)).mtimeMs));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await f.client.preparePlugin(url);
+    expect(await Promise.all(installFiles.map(async path => (await stat(path)).mtimeMs))).toEqual(beforeStatus);
     expect(ui).toContain("new WebSocket('ws://localhost:' + config.port");
     expect(ui).not.toContain("ws://127.0.0.1:");
     const socket = new WebSocket(`ws://localhost:${f.port}/plugin?token=${f.token}`);

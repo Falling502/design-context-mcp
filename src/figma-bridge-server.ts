@@ -6,10 +6,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { WebSocket, WebSocketServer } from "ws";
 import { BRIDGE_METHODS, BRIDGE_PROTOCOL, type BridgeFile, type BridgeMethod } from "./figma-bridge-protocol.js";
 
-export interface BridgeServerOptions { token: string; port: number; timeoutMs?: number; maxPayload?: number }
+export interface BridgeServerOptions { token: string; port: number; timeoutMs?: number; maxPayload?: number; heartbeatMs?: number }
 export async function startFigmaBridge(options: BridgeServerOptions) {
   const clients = new Map<string, { ws: WebSocket; info: BridgeFile; busy?: string }>();
   const alive = new WeakSet<WebSocket>();
+  const heartbeats = new WeakMap<WebSocket, { controlPongs: number; applicationPongs: number }>();
+  const missedHeartbeat = new WeakSet<WebSocket>();
+  const recentDisconnects: Array<{ at: string; fileKey?: string; code: number; missedHeartbeat: boolean; controlPongs: number; applicationPongs: number }> = [];
   const pending = new Map<string, { ws: WebSocket; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout }>();
   const sameToken = (value: string | undefined): boolean => {
     const actual = Buffer.from(value || "");
@@ -44,7 +47,7 @@ export async function startFigmaBridge(options: BridgeServerOptions) {
     if (!authorized(req)) { res.writeHead(401).end('{"error":"Unauthorized"}'); return; }
     try {
       if (req.method === "GET" && req.url === "/status") {
-        res.end(JSON.stringify({ protocol: BRIDGE_PROTOCOL, pid: process.pid, files: [...clients.values()].map(c => ({ ...c.info, busy: Boolean(c.busy) })) })); return;
+        res.end(JSON.stringify({ protocol: BRIDGE_PROTOCOL, pid: process.pid, files: [...clients.values()].map(c => ({ ...c.info, busy: Boolean(c.busy), heartbeats: heartbeats.get(c.ws) })), recentDisconnects })); return;
       }
       if (req.method !== "POST" || req.url !== "/command") { res.writeHead(404).end("{}"); return; }
       const chunks: Buffer[] = []; let size = 0;
@@ -65,13 +68,19 @@ export async function startFigmaBridge(options: BridgeServerOptions) {
   });
   wss.on("connection", ws => {
     alive.add(ws);
-    ws.on("pong", () => alive.add(ws));
+    const heartbeatCounts = { controlPongs: 0, applicationPongs: 0 };
+    heartbeats.set(ws, heartbeatCounts);
+    ws.on("pong", () => { heartbeatCounts.controlPongs++; alive.add(ws); });
     let identified: string | undefined;
     const handshakeTimer = setTimeout(() => { if (!identified) ws.close(1008, "FILE_INFO required"); }, 10_000);
     ws.send(JSON.stringify({ type: "SERVER_HELLO", protocol: BRIDGE_PROTOCOL }));
     ws.on("message", raw => {
       try {
+        // Valid traffic is also evidence of liveness. Some native relays do
+        // not forward WebSocket control frames; use an application ping too.
         const message = JSON.parse(raw.toString());
+        alive.add(ws);
+        if (message.type === "PONG") { heartbeatCounts.applicationPongs++; return; }
         if (message.type === "FILE_INFO") {
           const data = message.data;
           if (!data || !/^[A-Za-z0-9_-]+$/.test(data.fileKey) || typeof data.fileName !== "string" || !Number.isSafeInteger(data.revision) || data.revision < 0 || !["plugin", "user-confirmed"].includes(data.identitySource)) throw new Error("Invalid file identity");
@@ -99,8 +108,10 @@ export async function startFigmaBridge(options: BridgeServerOptions) {
       } catch { ws.close(1008, "Invalid bridge message"); }
     });
     ws.on("error", () => undefined);
-    ws.on("close", () => {
+    ws.on("close", code => {
       clearTimeout(handshakeTimer);
+      recentDisconnects.push({ at: new Date().toISOString(), ...(identified ? { fileKey: identified } : {}), code, missedHeartbeat: missedHeartbeat.has(ws), ...heartbeatCounts });
+      if (recentDisconnects.length > 5) recentDisconnects.shift();
       if (identified && clients.get(identified)?.ws === ws) clients.delete(identified);
       for (const [id, request] of pending) if (request.ws === ws) { clearTimeout(request.timer); pending.delete(id); request.reject(new Error("Figma 插件连接已断开；未自动重放请求。")); }
     });
@@ -120,11 +131,11 @@ export async function startFigmaBridge(options: BridgeServerOptions) {
   }
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
-      if (!alive.has(ws)) { ws.terminate(); continue; }
+      if (!alive.has(ws)) { missedHeartbeat.add(ws); ws.terminate(); continue; }
       alive.delete(ws);
-      if (ws.readyState === WebSocket.OPEN) ws.ping();
+      if (ws.readyState === WebSocket.OPEN) { ws.ping(); ws.send(JSON.stringify({ type: "PING" })); }
     }
-  }, 25_000);
+  }, options.heartbeatMs ?? 25_000);
   heartbeat.unref();
   return {
     port,

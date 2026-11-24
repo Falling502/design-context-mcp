@@ -55,6 +55,7 @@ function connect() {
     let msg;
     try { msg = JSON.parse(event.data); }
     catch (_) { showError('本机桥接返回无效消息，请重试连接。'); return; }
+    if (msg.type === 'PING') { socket.send(JSON.stringify({type:'PONG'})); return; }
     if (msg.type === 'SERVER_HELLO' && msg.protocol !== config.protocol) { showError('桥接版本不匹配，请重新生成并导入插件'); socket.close(1008); return; }
     if (msg.type === 'CONNECTED') { attempts = 0; retry.hidden = true; status.textContent = '已连接本机 MCP\n' + msg.data.fileName + '\n文件：' + msg.data.fileKey; return; }
     if (msg.id && ['GET_FILE_INFO','GET_DOCUMENT','GET_NODE','EXPORT_NODE','GET_IMAGE'].includes(msg.method)) {

@@ -13,6 +13,7 @@ async function designContextWebWorker(w) {
     ws.onopen = function () { attempts = 0; ws.send(JSON.stringify({ type: 'FILE_INFO', data: info })); };
     ws.onmessage = function (event) {
       var msg = JSON.parse(event.data);
+      if (msg.type === 'PING') { ws.send(JSON.stringify({ type: 'PONG' })); return; }
       if (msg.type === 'SERVER_HELLO' && msg.protocol !== config.protocol) { status.textContent = '桥接协议不一致，请重新生成脚本'; ws.close(1008); return; }
       if (msg.type === 'CONNECTED') { status.textContent = '已连接本机 MCP\n' + msg.data.fileName + ' · ' + msg.data.fileKey; return; }
       if (msg.id && ['GET_FILE_INFO', 'GET_DOCUMENT', 'GET_NODE', 'EXPORT_NODE', 'GET_IMAGE'].indexOf(msg.method) !== -1) {
