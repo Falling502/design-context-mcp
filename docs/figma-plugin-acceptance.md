@@ -58,4 +58,12 @@
 
 修正后的新实时复测在 `.lanhu/acceptance/figma-assets-2026-11-24T09-34-23-745Z/report.json`：86 个独立素材候选逐个实际下载，73 个成功并逐文件核对 SHA-256；13 个因节点或父级隐藏明确失败；24 条布尔构造路径均明确记录在 assetExclusions，全部 179 个原图层仍保留。前后两次实际状态工具调用均不触发插件重载，同一插件会话保持。隐藏画板/素材仍须在设计源中明确处理后才能全量验收，本次未修改设计、未合并 master、未推送远程。
 
+## 用户批准的本地 master 合并（2026-11-24）
+
+用户随后明确要求“先合并 master”。master 已快进合入全部功能提交，包含修复 `7b255a6` 和插件模板隔离 `9c08266`；这次批准不代表隐藏源图验收通过。主目录保留既有未提交改动，重叠部分做三方合并；原开发插件模板留在 `figma-plugin/`，本通道模板在 `figma-plugin/design-context/`。原初始化脚本保持可用，本通道的明确入口为 `npm run figma:plugin-setup`。本机明确设置 `FIGMA_TRANSPORT=plugin`，优先使用已验证的常驻桥，不覆盖配对凭据。
+
+主目录构建成功、185 项测试通过（3 项 live 测试未启用）、diff 检查通过；生产 stdio 实际读取 19 个画板并下载指定页 638:2082 官方 PNG，452673 字节，SHA-256 `3d33e103c9fbab2b9f37bd76edf0de8b82ba74576cc2237ed19e06220c6c19b0`，状态调用前后插件会话相同。证据在 `.lanhu/acceptance/master-merge-2026-11-24T09-52-00-197Z/report.json`。
+
+合并保护快照和暂存快照保留在本机；136 个非重叠原有文件哈希一致，包含原插件模板与 output，重叠改动保持未提交。保留功能工作树以支持当前已导入的插件路径。本次仅本地合并，没有推送。完整原图验收仍有 1 张隐藏画板、13 个隐藏素材失败，保持未通过状态。回退时使用保护快照和明确的逆向补丁，不能对有本地改动的主目录执行强制重置。
+
 查阅的公开社区插件 `sonnylazuardi/cursor-talk-to-figma-mcp`（`ddd90f3a6d454ea0b2fc29f1b084f50fd062b880`）在 `filterFigmaNode` 明确过滤 VECTOR，并删减节点属性，因此未把其输出用作完整节点提取。Scripter 的脚本直接使用真实 Plugin API，避免这个过滤器。Scripter 参考提交为 `2e0444a5976c28fee0f112356f144cfe4113bcb6`，见其 `src/common/scripter-env.d.ts`、`src/app/example-scripts.ts` 的窗口 worker 接口；公开插件当前版本仍需实测核对。
