@@ -167,6 +167,8 @@ LANHU_AI_TIMEOUT_MS=30000
 
 ### 速度和还原准确度
 
+新增视觉检查：`design_validate_extraction` 逐项验证当前素材，`design_get_implementation_guide` 提供节点/样式对应与布局规范，`design_compare_implementation` 用 OpenCV 对平台原图和实现截图做比对。默认像素相似度门槛为 95%，同时检查 SSIM、局部偏差、实际字体、图片/背景链接、DOM 深度和 CSS 对应备注。达到全局分数不代表自动通过。返回并排图、热图、叠加图及可打开的 HTML/JSON 报告。小程序可输入开发者工具截图，未检查的字体/WXSS 保持未验证。输入示例、指标与实际证据见 [视觉检查文档](docs/visual-fidelity-acceptance.md)。
+
 速度优化建立在可追溯的原图校验之上：同一个 MCP 进程内，相同缩略图 URL 的进行中请求只会发起一次；一批页面最多同时下载 4 张，返回顺序仍与左侧顺序一致。校验失败的响应不会进入缓存，也不会用旧图、截图、封面或其他节点图片补齐，因此失败时仍会明确中止并保留原流程文件。
 
 还原布局时，优先调用带 `node-id` 的 Figma URL 或平台元素检查工具。Figma 文件结构先读取 Canvas 和直接顶层画板，指定节点再按需读取完整节点树，其中包含节点位置、尺寸、填充、描边、圆角、字体样式和子节点数据；内部组件不会自动冒充页面。蓝湖可用 `lanhu_list_elements` 和 `lanhu_inspect_element` 读取右侧真实标注值，缺失字段会标记为未知，不推测默认间距或字体。

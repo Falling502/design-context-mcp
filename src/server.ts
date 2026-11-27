@@ -18,6 +18,8 @@ import type { DesignPage, DesignProviderId, DesignSidebar } from "./providers/ty
 import { figmaRoute } from "./providers/figma.js";
 import { createFigmaBridgeClient } from "./figma-bridge-client.js";
 import { deliverDesignContext } from "./design-context.js";
+import { registerVisualTools } from "./visual-tools.js";
+import { buildImplementationGuide } from "./implementation-guide.js";
 import { flowThumbnailContent, verifyExtractedThumbnails, type ImageContent, type ThumbnailContentResult, type ThumbnailPage } from "./flow-images.js";
 
 export interface ServerDependencies {
@@ -565,9 +567,19 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     if (page.designContext && summary.text.length < page.text.replace(/\s+/g, " ").trim().length) {
       summary.warnings.push(designContext && !designContext.contentComplete ? "节点超过消息大小限制；完整原始图层保存在 designContext.fullNodeFile，可通过子节点 URL 分开读取。" : "文本摘要已截断；完整 Figma 节点见 designContext.selectedNode，包含原始文字、样式和子图层。");
     }
-    const selected = page.designContext?.selectedNodeImage;
-    const imageChecks = selected ? await verifyExtractedThumbnails(manager, [{ id: selected.nodeId, name: selected.nodeId, pageUrl: url, thumbnailUrl: selected.sourceUrl }], url, config.maxDownloadBytes) : undefined;
-    return { content: [textContent({ provider: resolved, ...summary, ...(designContext ? { designContext } : {}), ...(imageChecks ? { imageChecks } : {}) })] };
+    let selected = page.designContext?.selectedNodeImage;
+    if (!selected && resolved !== "figma" && includeAssets !== false) {
+      // Only an explicitly active platform page can provide the reference;
+      // never choose the first directory item or an application screenshot.
+      try {
+        const sidebar = designSidebarForPage(page, url, resolved);
+        const active = sidebar.pages.find(item => item.id === sidebar.activePageId);
+        if (active?.thumbnailUrl) selected = { nodeId: active.id, sourceUrl: active.thumbnailUrl };
+      } catch { /* Generic overview reads remain explicitly not-checked. */ }
+    }
+    const imageChecks = selected ? await verifyExtractedThumbnails(manager, [{ id: selected.nodeId, name: selected.nodeId, pageUrl: url, thumbnailUrl: selected.sourceUrl }], url, config.maxDownloadBytes, true) : undefined;
+    const extractionHealth = { scope: "selected-original-only", status: imageChecks?.length ? imageChecks.some(check => check.imageInspectionSkipped) ? "not-checked" : imageChecks.some(check => check.imageHealth?.warnings.length) ? "needs-review" : "passed" : "not-checked", unchecked: ["全部当前素材需调用 design_validate_extraction", "实现字体/样式/还原度需调用 design_compare_implementation"] };
+    return { content: [textContent({ provider: resolved, ...summary, ...(designContext ? { designContext, implementationGuide: buildImplementationGuide(page.designContext?.selectedNode, page.designContext?.layerVisibility) } : {}), ...(imageChecks ? { imageChecks } : {}), extractionHealth })] };
   }, { figma: { images: includeAssets === false ? "none" : "selected", nodeContent: true } })));
 
   server.registerTool("design_export_page", {
@@ -721,6 +733,20 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     return flowVisualContent({ ...context, warnings: [...context.warnings, ...thumbnails.warnings] }, context.pages, context.edges, thumbnails);
   }));
 
+  const visualTools = registerVisualTools(server, { config, manager, loadReference: async (url, pageId, includeImage = true) => withPage(manager, url, async page => {
+    const provider = resolveProvider(url), summary = readSummary(page, true);
+    const sidebar = designSidebarForPage(page, url, provider);
+    const id = pageId || (provider === "figma" ? figmaRoute(url).nodeId : sidebar.activePageId);
+    if (!id || (provider === "figma" && id !== figmaRoute(url).nodeId)) throw new McpError("PAGE_NOT_FOUND", "需提供准确页面 ID，Figma 必须与 node-id 一致。", "选择目标页面后再检查，不使用文件封面。");
+    if (!includeImage) return { body: Buffer.alloc(0), mimeType: "", sourceUrl: url, pageUrl: url, pageId: id, node: page.designContext?.selectedNode, layerVisibility: page.designContext?.layerVisibility, assets: summary.assets, hiddenAssets: summary.hiddenAssets || [] };
+    const selectedImage = page.designContext?.selectedNodeImage;
+    const selected = selectedImage?.nodeId === id ? { id, name: id, pageUrl: url, thumbnailUrl: selectedImage.sourceUrl } : sidebar.pages.find(item => item.id === id);
+    if (!selected) throw new McpError("PAGE_NOT_FOUND", "未找到所选页面原图。", "使用准确画板链接，不使用其他节点或截图替代。");
+    const verified = await flowThumbnailContent(manager, [selected], url, config.maxDownloadBytes), original = verified.content[0];
+    return { body: Buffer.from(original.data, "base64"), mimeType: original.mimeType, sourceUrl: selected.thumbnailUrl!, pageUrl: url, pageId: id, node: page.designContext?.selectedNode, layerVisibility: page.designContext?.layerVisibility, assets: summary.assets, hiddenAssets: summary.hiddenAssets || [] };
+  }, { figma: { images: includeImage ? "selected" : "none", nodeContent: true } }) });
+  const closeWithEditor = server.close.bind(server);
+  server.close = async () => { await visualTools.close(); await closeWithEditor(); };
   return server;
 }
 

@@ -1,0 +1,118 @@
+import { z } from "zod";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import type { AppConfig } from "./config.js";
+import type { AssetSummary, LayerVisibility } from "./types.js";
+import type { BrowserManager } from "./browser.js";
+import { errorToJson, McpError } from "./errors.js";
+import { createImplementationBrowser } from "./implementation-browser.js";
+import { buildImplementationGuide, auditImplementation, type ExpectedElement } from "./implementation-guide.js";
+import { compareImages, DEFAULT_VISUAL_THRESHOLDS, inspectImage } from "./visual-image.js";
+import { downloadAsset } from "./downloads.js";
+
+export interface VisualReference { body: Buffer; mimeType: string; sourceUrl: string; pageUrl: string; pageId: string; node?: any; layerVisibility?: LayerVisibility[]; assets: AssetSummary[]; hiddenAssets: AssetSummary[] }
+export interface VisualDependencies { config: AppConfig; manager: BrowserManager; loadReference: (url: string, pageId?: string, includeImage?: boolean) => Promise<VisualReference> }
+const text = (value: unknown) => ({ type: "text" as const, text: JSON.stringify(value, null, 2) });
+const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+const expectedSchema = z.object({ nodeId: z.string().optional(), selector: z.string().optional(), text: z.string().optional(), role: z.string().optional(), fontFamily: z.string().optional(), fontSize: z.number().positive().optional(), fontWeight: z.number().optional(), lineHeight: z.number().optional(), letterSpacing: z.number().optional(), color: z.string().optional(), backgroundColor: z.string().optional(), width: z.number().nonnegative().optional(), height: z.number().nonnegative().optional(), layoutMode: z.string().optional(), gap: z.number().optional(), paddingTop: z.number().nonnegative().optional(), paddingRight: z.number().nonnegative().optional(), paddingBottom: z.number().nonnegative().optional(), paddingLeft: z.number().nonnegative().optional(), borderRadius: z.number().nonnegative().optional(), opacity: z.number().min(0).max(1).optional() });
+
+async function localImage(path: string, maxBytes: number) {
+  if (!isAbsolute(path)) throw new McpError("INVALID_PATH", "图片路径必须为绝对路径。", "传入已下载的原图/实现图路径。");
+  const info = await stat(path);
+  if (!info.isFile() || info.size === 0 || info.size > maxBytes) throw new McpError("VISUAL_INVALID", "本地图片为空或超过限制。", "使用真实、完整的图片文件。");
+  return readFile(path);
+}
+export function registerVisualTools(server: McpServer, deps: VisualDependencies) {
+  const capture = createImplementationBrowser(deps.config);
+  const safely = (action: () => Promise<any>) => action().catch(error => ({ content: [text(errorToJson(error))], isError: true }));
+  const reportFolder = async () => { const path = join(deps.config.projectRoot, ".lanhu/visual-reports", randomUUID()); await mkdir(path, { recursive: true }); return path; };
+
+  server.registerTool("design_get_implementation_guide", {
+    title: "读取设计实现与样式规范",
+    description: "从原始节点生成设计节点、语义布局建议、准确样式值、CSS 备注模板；不把设计层级照搬成 DOM，不猜缺失字体/间距。",
+    inputSchema: { url: z.string().url(), pageId: z.string().optional() },
+  }, ({ url, pageId }) => safely(async () => {
+    const reference = await deps.loadReference(url, pageId, false), guide = buildImplementationGuide(reference.node, reference.layerVisibility);
+    const folder = await reportFolder(), path = join(folder, "implementation-guide.json");
+    await writeFile(path, JSON.stringify(guide, null, 2));
+    return { content: [text({ pageId: reference.pageId, sourceUrl: reference.sourceUrl, path, ...guide })] };
+  }));
+
+  server.registerTool("design_validate_extraction", {
+    title: "检查设计提取是否完整",
+    description: "实际下载全部当前素材，验证格式、解码、大小、SHA-256；检查所选页面原图尺寸和疑似空图。保留隐藏备用内容，白色/透明信号不冒充确定缺图。",
+    inputSchema: { url: z.string().url(), pageId: z.string().optional() },
+  }, ({ url, pageId }) => safely(async () => {
+    const reference = await deps.loadReference(url, pageId), folder = await reportFolder();
+    const imageHealth = await inspectImage(reference.body), checks: any[] = [], failures: any[] = [];
+    const selected = reference.node;
+    const expectedSize = selected && { width: selected.width ?? selected.absoluteBoundingBox?.width, height: selected.height ?? selected.absoluteBoundingBox?.height };
+    const dimensionMismatch = expectedSize?.width && expectedSize?.height ? Math.abs(Math.ceil(expectedSize.width) - imageHealth.width) > 1 || Math.abs(Math.ceil(expectedSize.height) - imageHealth.height) > 1 : false;
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, reference.assets.length) }, async () => {
+      while (next < reference.assets.length) {
+        const asset = reference.assets[next++];
+        try {
+          const saved = asset.url === reference.sourceUrl ? { sourceUrl: asset.url, bytes: reference.body.length, sha256: sha(reference.body), mimeType: reference.mimeType } : await downloadAsset({ manager: deps.manager, pageUrl: url, assetUrl: asset.url, config: deps.config });
+          const body = "path" in saved ? await readFile(saved.path as string) : reference.body;
+          const image = saved.mimeType?.startsWith("image/") ? await inspectImage(body) : undefined;
+          checks.push({ nodeId: asset.nodeId, ...saved, ...(image ? { imageHealth: image } : {}) });
+        } catch (error) { failures.push({ nodeId: asset.nodeId, sourceUrl: asset.url, ...errorToJson(error) }); }
+      }
+    }));
+    const report = { scope: "selected-page-current-assets", status: failures.length || dimensionMismatch ? "failed" : imageHealth.warnings.length ? "needs-review" : "passed", source: { pageId: reference.pageId, sourceUrl: reference.sourceUrl, sha256: sha(reference.body), bytes: reference.body.length }, imageHealth, expectedSize, dimensionMismatch, assets: checks, failures, hiddenAssets: reference.hiddenAssets, counts: { expected: reference.assets.length, passed: checks.length, failed: failures.length, hiddenReserve: reference.hiddenAssets.length }, implementationGuide: buildImplementationGuide(reference.node, reference.layerVisibility), unverified: ["实现页还原度与实际字体需调用 design_compare_implementation；本工具不证明业务逻辑正确。"] };
+    const path = join(folder, "extraction-report.json"); await writeFile(path, JSON.stringify(report, null, 2));
+    return { content: [text({ ...report, reportPath: path })], ...(failures.length || dimensionMismatch ? { isError: true } : {}) };
+  }));
+
+  server.registerTool("design_compare_implementation", {
+    title: "检测页面还原度与样式问题",
+    description: "平台原图或明确本地参考图，对比实现 URL 的真实截图或实现图片。OpenCV 输出像素相似度、SSIM、局部差异、热图/叠加/并排图；默认 95% 门槛，同时检查实际字体、图片和背景、DOM 与 CSS 对应备注。不能把像素分数冒充全量验收。",
+    inputSchema: {
+      designUrl: z.string().url().optional(), pageId: z.string().optional(), referencePath: z.string().optional(),
+      implementationUrl: z.string().url().optional(), implementationPath: z.string().optional(),
+      selector: z.string().max(500).optional(), fullPage: z.boolean().default(false),
+      viewport: z.object({ width: z.number().int().min(32).max(4096), height: z.number().int().min(32).max(8192) }).optional(),
+      expectedElements: z.array(expectedSchema).max(200).optional(),
+      thresholds: z.object({ minSimilarity: z.number().min(95).max(100).default(95), minSsim: z.number().min(0.95).max(1).default(0.95), pixelTolerance: z.number().int().min(0).max(16).default(16), maxLocalChangedRatio: z.number().min(0).max(0.15).default(0.15) }).optional(),
+    },
+  }, input => safely(async () => {
+    if (Boolean(input.designUrl) === Boolean(input.referencePath) || Boolean(input.implementationUrl) === Boolean(input.implementationPath)) throw new McpError("VISUAL_INVALID", "参考图和实现图各需选择一个来源。", "designUrl/referencePath 二选一；implementationUrl/implementationPath 二选一。");
+    const started = Date.now(), folder = await reportFolder();
+    const reference = input.designUrl ? await deps.loadReference(input.designUrl, input.pageId) : undefined;
+    const original = reference?.body || await localImage(input.referencePath!, deps.config.maxDownloadBytes);
+    const health = await inspectImage(original), guide = buildImplementationGuide(reference?.node, reference?.layerVisibility);
+    const expected = input.expectedElements || [];
+    const browser = input.implementationUrl ? await capture.capture({ url: input.implementationUrl, width: input.viewport?.width ?? health.width, height: input.viewport?.height ?? health.height, selector: input.selector, fullPage: input.fullPage, selectors: expected.flatMap(item => item.selector ? [item.selector] : []) }) : undefined;
+    const implementation = browser?.screenshot || await localImage(input.implementationPath!, deps.config.maxDownloadBytes);
+    const comparison = await compareImages(original, implementation, input.thresholds || DEFAULT_VISUAL_THRESHOLDS);
+    // Mapping is explicit: an exact data-design-node-id can inherit its raw
+    // platform values. No nearest-coordinate or fuzzy-text guess is accepted.
+    const inherited: ExpectedElement[] = browser ? guide.nodes.filter(node => node.usage === "current-page" && browser.elements.some(element => element.nodeId === node.nodeId) && !expected.some(item => item.nodeId === node.nodeId)).map(node => node.expected) : [];
+    const styles = auditImplementation(browser?.elements || [], [...expected, ...inherited]);
+    const resourceErrors = browser ? [...browser.networkErrors, ...browser.brokenImages, ...browser.resources.filter(resource => resource.status !== "passed"), ...browser.resources.filter(resource => resource.sha256 === sha(original)).map(resource => ({ code: "REFERENCE_IMAGE_USED_IN_IMPLEMENTATION", url: resource.url, message: "实现页直接使用了整张参考原图，不能当作页面已实现。" }))] : [];
+    const warnings = [...health.warnings, ...(browser?.fontDiagnostics || []), ...(browser?.truncated ? ["DOM 超过 2000 元素，样式/资源覆盖不完整。"] : []), ...(!browser ? ["输入为实现图片，未检查实际字体、DOM、CSS 与资源链接。"] : [])];
+    const mappedIds = new Set([...expected, ...inherited].map(node => node.nodeId).filter(Boolean));
+    const unmappedDesignNodes = guide.nodes.filter(node => node.usage === "current-page" && !mappedIds.has(node.nodeId)).map(node => ({ nodeId: node.nodeId, name: node.name, type: node.type }));
+    const status = !comparison.passed || !styles.passed || resourceErrors.length ? "failed" : warnings.length || unmappedDesignNodes.length || styles.issues.some(issue => issue.severity === "warning") ? "needs-review" : "passed";
+    const actualHealth = await inspectImage(implementation);
+    const extension = (format: string | undefined) => format === "jpeg" ? "jpg" : format || "bin";
+    const files = { reference: join(folder, `reference.${extension(health.format)}`), implementation: join(folder, `implementation.${extension(actualHealth.format)}`), heatmap: join(folder, "heatmap.png"), overlay: join(folder, "overlay.png"), sideBySide: join(folder, "side-by-side.png"), viewer: join(folder, "index.html"), report: join(folder, "report.json") };
+    // Keep input bytes intact. Visualization PNGs are distinct derived files.
+    await writeFile(files.reference, original); await writeFile(files.implementation, implementation);
+    for (const key of ["heatmap", "overlay", "sideBySide"] as const) await writeFile(files[key], comparison[key]);
+    const { screenshot: _screenshot, ...browserAudit } = browser || { screenshot: undefined };
+    const { heatmap: _heatmap, overlay: _overlay, sideBySide: _sideBySide, ...visual } = comparison;
+    const report = { schemaVersion: 1, status, visualPassed: comparison.passed, scope: "one-page-at-recorded-viewport", elapsedMs: Date.now() - started, ...visual, source: reference ? { origin: "platform-original", pageId: reference.pageId, pageUrl: reference.pageUrl, sourceUrl: reference.sourceUrl } : { origin: "user-supplied-local-reference", path: input.referencePath, platformIdentityVerified: false }, hashes: { reference: sha(original), implementation: sha(implementation) }, imageHealth: health, styleAudit: { ...styles, unmappedDesignNodes }, resourceErrors, warnings, browser: browserAudit, implementationGuide: guide, files, semanticModel: { status: "not-installed", researched: "https://github.com/LMDHQ-0420/Vision-Jev", role: "可选语义判断；未运行，不计入通过条件" }, unverified: ["未映射的元素样式和交互业务逻辑不计通过；SSIM/像素相似度不是正确率概率。"] };
+    await writeFile(files.report, JSON.stringify(report, null, 2));
+    await writeFile(files.viewer, `<!doctype html><html lang="zh"><meta charset="utf-8"><title>设计还原检查</title><style>body{font:15px system-ui;margin:24px;background:#f5f6f8;color:#17202a}nav{display:flex;gap:16px;margin:16px 0}img{max-width:100%;border:1px solid #ccc}pre{white-space:pre-wrap}button{padding:8px}section{overflow:auto}</style><h1>设计还原检查：${escape(status)}</h1><p>像素相似度 ${visual.metrics.similarity.toFixed(2)}% · SSIM ${visual.metrics.ssim.toFixed(4)} · 最大局部差异 ${(visual.metrics.maxLocalChangedRatio * 100).toFixed(2)}%</p><p>左：参考原图；右：实现图。原图未缩放、替换或裁剪。展示缩放不影响记录的原始像素。</p><nav><a href="side-by-side.png">并排原尺寸</a><a href="heatmap.png">差异热图</a><a href="overlay.png">50% 叠加</a><a href="report.json">完整报告与节点/CSS 对应</a></nav><section><img src="side-by-side.png" alt="参考图与实现图并排对比"></section><h2>待修复与未验证</h2><pre>${escape(JSON.stringify({ resourceErrors, styles: styles.issues, warnings }, null, 2))}</pre></html>`);
+    const result = { ...report, browser: browser ? { url: browser.url, viewport: browser.viewport, fullPage: browser.fullPage, selector: browser.selector, browserLaunches: browser.browserLaunches, elements: browser.elements.length, resources: browser.resources.length, detail: files.report } : undefined, implementationGuide: { rules: guide.rules, nodeCount: guide.nodes.length, detail: files.report } };
+    const previewKeys = ["sideBySide", "heatmap", "overlay"] as const;
+    const inlineImages = previewKeys.reduce((sum, key) => sum + comparison[key].length, 0) <= 4 * 1024 * 1024;
+    return { content: [text({ ...result, inlineImages, imageOrder: inlineImages ? previewKeys : [], note: inlineImages ? undefined : "原尺寸视觉制品超过 MCP 消息预算；完整图已保存到 files，不缩图。" }), ...(inlineImages ? previewKeys.map(key => ({ type: "image" as const, data: comparison[key].toString("base64"), mimeType: "image/png" })) : [])] };
+  }));
+  return { close: capture.close };
+}

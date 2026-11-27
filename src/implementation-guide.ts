@@ -1,0 +1,102 @@
+import type { BrowserElement } from "./implementation-browser.js";
+import { classifyFigmaLayers } from "./figma-visibility.js";
+import type { LayerVisibility } from "./types.js";
+
+export const IMPLEMENTATION_RULES = [
+  "按业务语义组织 main/section/article/button 等元素；设计 GROUP/FRAME 不等于必须新增 DOM 容器。",
+  "优先正常文档流、Flex/Grid、gap 和容器 padding；设计绝对坐标用于核对，不逐层复制成 absolute/top/left。",
+  "卡片底色、渐变、边框和圆角优先写在卡片本身；真正覆盖的装饰/角标才使用 relative 容器和 absolute 子元素。",
+  "图片保持原始来源和宽高比，多图叠放只按真实层序、透明度和遮罩；不把整页原图当实现背景。",
+  "每个组件一组明确类名，公共色值/间距/字体使用 CSS 变量；避免重复覆盖、深层选择器和无意义包装层。",
+  "关键元素写 data-design-node-id；对应 CSS 块写 /* design-node: <id>; role: <用途>; layout: <布局依据> */，便于核对节点和样式。",
+  "字体核对实际渲染字体、字重、字号、行高和字距；未提供的值标未知，不用默认值冒充设计值。",
+  "每次改动按模块重新截图比较；达到 95% 像素相似度后，仍须通过局部偏差、资源及已映射样式检查。",
+];
+export interface ExpectedElement {
+  nodeId?: string; selector?: string; text?: string; role?: string;
+  fontFamily?: string; fontSize?: number; fontWeight?: number; lineHeight?: number; letterSpacing?: number;
+  color?: string; backgroundColor?: string; width?: number; height?: number; layoutMode?: string;
+  gap?: number; paddingTop?: number; paddingRight?: number; paddingBottom?: number; paddingLeft?: number; borderRadius?: number; opacity?: number;
+}
+const rgb = (value: any) => value && [value.r, value.g, value.b].every(Number.isFinite) ? `rgb(${Math.round(value.r * 255)}, ${Math.round(value.g * 255)}, ${Math.round(value.b * 255)})` : undefined;
+export function buildImplementationGuide(selectedNode: any, layerVisibility?: LayerVisibility[]) {
+  const nodes: Array<{ nodeId: string; name: string; type: string; usage: string; expected: ExpectedElement; suggestion: string; comment: string }> = [];
+  if (selectedNode?.id) {
+    const visibility = layerVisibility ? new Map(layerVisibility.map(layer => [layer.nodeId, layer])) : classifyFigmaLayers(selectedNode);
+    const visit = (node: any) => {
+      const style = node.style || node;
+      const enabledFills = Array.isArray(node.fills) ? node.fills.filter((fill: any) => fill.visible !== false) : [];
+      const fill = enabledFills.length === 1 && enabledFills[0].type === "SOLID" && (enabledFills[0].opacity === undefined || enabledFills[0].opacity === 1) ? enabledFills[0] : undefined;
+      const autoLayout = ["HORIZONTAL", "VERTICAL"].includes(node.layoutMode);
+      const backgroundNode = ["FRAME", "RECTANGLE", "COMPONENT", "INSTANCE", "COMPONENT_SET"].includes(node.type);
+      const family = typeof style.fontFamily === "string" ? style.fontFamily : typeof node.fontName?.family === "string" ? node.fontName.family : undefined;
+      const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
+      const lineHeight = number(style.lineHeightPx) ?? (node.lineHeight?.unit === "PIXELS" ? number(node.lineHeight.value) : undefined);
+      const letterSpacing = number(style.letterSpacing) ?? (node.letterSpacing?.unit === "PIXELS" ? number(node.letterSpacing.value) : undefined);
+      const expected: ExpectedElement = { nodeId: node.id, text: node.type === "TEXT" ? node.characters : undefined, fontFamily: family,
+        fontSize: number(style.fontSize), fontWeight: number(style.fontWeight), lineHeight, letterSpacing,
+        ...(fill && (node.type === "TEXT" || backgroundNode) ? { [node.type === "TEXT" ? "color" : "backgroundColor"]: rgb(fill.color) } : {}),
+        width: number(node.width) ?? number(node.absoluteBoundingBox?.width), height: number(node.height) ?? number(node.absoluteBoundingBox?.height), layoutMode: node.layoutMode,
+        ...(autoLayout ? { gap: number(node.itemSpacing), paddingTop: number(node.paddingTop), paddingRight: number(node.paddingRight), paddingBottom: number(node.paddingBottom), paddingLeft: number(node.paddingLeft) } : {}), borderRadius: backgroundNode ? number(node.cornerRadius) : undefined, opacity: number(node.opacity) };
+      const suggestion = ["HORIZONTAL", "VERTICAL"].includes(node.layoutMode) ? `Flex ${node.layoutMode === "HORIZONTAL" ? "row" : "column"}；保留真实 gap/padding` : node.type === "TEXT" ? "语义文字元素；按字体分段核对，不把所有文字转图片" : "按语义决定是否需要容器；坐标仅作核对，不自动生成定位样式";
+      nodes.push({ nodeId: node.id, name: node.name, type: node.type, usage: visibility.get(node.id)!.usage, expected, suggestion, comment: `/* design-node: ${node.id}; role: ${String(node.name || node.type).replace(/\*\//g, "")}; layout: 请填写业务布局依据 */` });
+      for (const child of node.children || []) visit(child);
+    }; visit(selectedNode);
+  }
+  return { rules: IMPLEMENTATION_RULES, nodes, styleSource: nodes.length ? "platform-node-json" : "not-available", unknown: nodes.length ? "未提供的字体/间距值保持缺失；混合文字需结合原始 styledSegments，不能用单一字体覆盖。" : "当前平台未提供结构化样式；传 expectedElements 或先读取元素标注，不推测样式。" };
+}
+
+export interface StyleIssue { code: string; severity: "error" | "warning"; selector?: string; nodeId?: string; expected?: unknown; actual?: unknown; message: string }
+export function auditImplementation(elements: BrowserElement[], expected: ExpectedElement[]) {
+  const issues: StyleIssue[] = [], checked: Array<{ nodeId?: string; selector: string; properties: string[] }> = [];
+  const family = (v: string) => v.toLowerCase().replace(/["']/g, "").trim();
+  const numeric = ["fontSize", "fontWeight", "lineHeight", "letterSpacing", "width", "height", "gap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderRadius", "opacity"] as const;
+  const color = (value: string) => {
+    const compact = value.replace(/\s/g, "").toLowerCase();
+    const hex = /^#([0-9a-f]{3,8})$/.exec(compact)?.[1];
+    if (hex && [3, 4, 6, 8].includes(hex.length)) {
+      const full = hex.length <= 4 ? [...hex].map(c => c + c).join("") : hex;
+      const rgb = [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16)).join(",");
+      const alpha = full.length === 8 ? parseInt(full.slice(6), 16) / 255 : 1;
+      return alpha === 1 ? `rgb(${rgb})` : `rgba(${rgb},${alpha.toFixed(3)})`;
+    }
+    return ({ white: "rgb(255,255,255)", black: "rgb(0,0,0)", transparent: "rgba(0,0,0,0)" } as Record<string, string>)[compact] || compact;
+  };
+  for (const desired of expected) {
+    const matches = elements.filter(element => desired.selector ? element.selector === desired.selector : desired.nodeId ? element.nodeId === desired.nodeId : desired.text ? element.text === desired.text.replace(/\s+/g, " ").trim() : false);
+    if (matches.length !== 1) { issues.push({ code: "MAPPING_UNRESOLVED", severity: "error", nodeId: desired.nodeId, selector: desired.selector, message: `元素对应不存在或不唯一（${matches.length}），请提供 data-design-node-id 或唯一 selector。` }); continue; }
+    const element = matches[0], properties: string[] = [];
+    const mismatch = (key: string, want: unknown, actual: unknown) => issues.push({ code: "STYLE_MISMATCH", severity: "error", nodeId: desired.nodeId, selector: element.selector, expected: { [key]: want }, actual: { [key]: actual }, message: `${key} 与设计值不符` });
+    if (desired.fontFamily) {
+      properties.push("fontFamily");
+      const fonts = element.actualFonts?.filter(font => font.glyphCount > 0).map(font => family(font.familyName));
+      if (!fonts?.length) issues.push({ code: "FONT_UNVERIFIED", severity: "error", selector: element.selector, message: "未取得实际字体，不能仅凭 CSS 声明判定字体一致。" });
+      else if (fonts.some(font => font !== family(desired.fontFamily!))) mismatch("actualFontFamily", desired.fontFamily, fonts);
+    }
+    for (const key of numeric) if (desired[key] !== undefined) {
+      properties.push(key); const actual = key === "width" || key === "height" ? element.rect[key] : ["letterSpacing", "gap"].includes(key) && element.style[key] === "normal" ? 0 : parseFloat(element.style[key]);
+      const tolerance = key === "opacity" ? 0.01 : key === "fontSize" || key === "letterSpacing" ? 0.25 : 1;
+      if (!Number.isFinite(actual) || Math.abs(actual - desired[key]!) > tolerance) mismatch(key, desired[key], actual);
+    }
+    for (const key of ["color", "backgroundColor"] as const) if (desired[key]) {
+      properties.push(key); if (color(desired[key]!) !== color(element.style[key] || "")) mismatch(key, desired[key], element.style[key]);
+    }
+    if (desired.layoutMode && ["HORIZONTAL", "VERTICAL"].includes(desired.layoutMode)) {
+      properties.push("layoutMode"); if (!["flex", "inline-flex", "grid", "inline-grid"].includes(element.style.display)) mismatch("layoutMode", "flex/grid", element.style.display);
+      else if (element.style.display.includes("flex") && element.style.flexDirection !== (desired.layoutMode === "HORIZONTAL" ? "row" : "column")) mismatch("flexDirection", desired.layoutMode === "HORIZONTAL" ? "row" : "column", element.style.flexDirection);
+    }
+    checked.push({ nodeId: desired.nodeId, selector: element.selector, properties });
+  }
+  for (const element of elements) {
+    if (element.depth > 8) issues.push({ code: "DEEP_DOM", severity: "warning", selector: element.selector, message: `DOM 深度 ${element.depth}，检查是否照搬了设计容器。` });
+    if (["absolute", "fixed"].includes(element.style.position)) issues.push({ code: "POSITION_REVIEW", severity: "warning", selector: element.selector, message: "定位元素需核对是否为真实叠层/固定栏，避免用坐标代替布局。" });
+    if (element.nodeId && !element.cssSources?.length) issues.push({ code: "STYLE_SOURCE_MISSING", severity: "warning", selector: element.selector, nodeId: element.nodeId, message: "映射元素未取得对应 CSS 来源，请补充组件样式和 design-node 备注。" });
+    else if (element.nodeId && !element.cssSources?.some(source => source.designComment)) issues.push({ code: "STYLE_COMMENT_MISSING", severity: "warning", selector: element.selector, nodeId: element.nodeId, message: "对应 CSS 缺少 design-node 备注，请说明节点用途和布局依据。" });
+  }
+  for (let index = 0; index < elements.length - 1; index++) {
+    const parent = elements[index], child = elements[index + 1];
+    if (parent.tag === "div" && !parent.text && parent.childCount === 1 && child.depth === parent.depth + 1 && ["static", "relative"].includes(parent.style.position) && parent.style.backgroundColor === "rgba(0, 0, 0, 0)" && parent.style.padding === "0px" && ["x", "y", "width", "height"].every(key => Math.abs((parent.rect as any)[key] - (child.rect as any)[key]) < 1)) issues.push({ code: "REDUNDANT_WRAPPER", severity: "warning", selector: parent.selector, message: "单子节点包装层与子节点边界一致且无背景/内边距，检查是否可合并。" });
+  }
+  if (!expected.length) issues.push({ code: "STYLES_UNVERIFIED", severity: "warning", message: "没有设计元素映射；像素结果不代表字体/布局逐项通过。" });
+  return { checked, issues, mappingCount: expected.length, passed: !issues.some(issue => issue.severity === "error"), coverage: expected.length ? "explicit-mappings" : "unverified", rules: IMPLEMENTATION_RULES };
+}

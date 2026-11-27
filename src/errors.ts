@@ -20,7 +20,10 @@ export type ErrorCode =
   | "PROVIDER_UNAVAILABLE"
   | "PROVIDER_MISMATCH"
   | "AI_NOT_CONFIGURED"
-  | "AI_UNAVAILABLE";
+  | "AI_UNAVAILABLE"
+  | "VISUAL_INVALID"
+  | "VISUAL_LIMIT"
+  | "VISUAL_CAPTURE_FAILED";
 
 export class McpError extends Error {
   readonly code: ErrorCode;

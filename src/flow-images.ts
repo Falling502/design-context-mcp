@@ -5,7 +5,7 @@ import { McpError } from "./errors.js";
 
 export type ImageContent = { type: "image"; data: string; mimeType: string };
 export type ThumbnailPage = { id: string; name: string; pageUrl: string; thumbnailUrl?: string };
-export type ThumbnailInfo = { pageId: string; name: string; source: "thumbnail-url"; sourceUrl: string; bytes: number; sha256: string; mimeType: string; contentIndex: number };
+export type ThumbnailInfo = { pageId: string; name: string; source: "thumbnail-url"; sourceUrl: string; bytes: number; sha256: string; mimeType: string; contentIndex: number; imageHealth?: Awaited<ReturnType<typeof import("./visual-image.js").inspectImage>>; imageInspectionSkipped?: { reason: string; recovery: string } };
 
 type VerifiedImage = { body: Buffer; mimeType: string; sha256: string };
 type ThumbnailCache = {
@@ -132,7 +132,7 @@ export async function flowThumbnailContent(manager: BrowserManager, pages: Thumb
   return { content, thumbnails, warnings, pageImages };
 }
 
-export async function verifyExtractedThumbnails(manager: BrowserManager, pages: ThumbnailPage[], referer: string, maxBytes: number): Promise<Array<Omit<ThumbnailInfo, "contentIndex">>> {
+export async function verifyExtractedThumbnails(manager: BrowserManager, pages: ThumbnailPage[], referer: string, maxBytes: number, visualInspection = false): Promise<Array<Omit<ThumbnailInfo, "contentIndex">>> {
   const checks: Array<Omit<ThumbnailInfo, "contentIndex">> = [];
   let next = 0;
   let failed = false;
@@ -143,6 +143,14 @@ export async function verifyExtractedThumbnails(manager: BrowserManager, pages: 
       try {
         const verified = await flowThumbnailContent(manager, [pages[index]], referer, maxBytes);
         const { contentIndex: _contentIndex, ...check } = verified.thumbnails[0];
+        if (visualInspection) {
+          const { inspectImage } = await import("./visual-image.js");
+          try { check.imageHealth = await inspectImage(Buffer.from(verified.content[0].data, "base64")); }
+          catch (error) {
+            if (!(error instanceof McpError) || error.code !== "VISUAL_LIMIT") throw error;
+            check.imageInspectionSkipped = { reason: error.message, recovery: error.recovery };
+          }
+        }
         checks[index] = check;
       } catch (error) {
         failed = true;
