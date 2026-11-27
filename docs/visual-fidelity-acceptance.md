@@ -63,3 +63,11 @@ RED/GREEN 日志及运行制品写入 `.lanhu/acceptance/visual-fidelity-*`，�
 完整回归 162 项通过，3 项外部 live 测试未启用；构建成功。首轮全套并发运行曾使双次浏览器捕获用例超过默认 5 秒，独立运行已通过；该真实浏览器用例显式采用 20 秒预算后，全套复跑通过，最后日志为 `final-tests.log`。有效 auto-layout 属性（不读取 NONE 模式里休眠的 padding/gap）、矢量填充不强制当背景 CSS、继承隐藏分类等修正均有回归；未把设计工具里所有可读字段都当开发样式要求。超过视觉像素上限的正常原图仍可按既有提取标准读取，视觉检查明确标 skipped/not-checked，不缩图，也不影响普通下载和流程原图校验。
 
 最终构建再次经过真实生产 stdio 复测，报告为 `.lanhu/acceptance/visual-fidelity-2026-11-27T10-45-59-101Z/report.json`，同样识别故障并通过修正样例。三个调用分别约 1192ms（冷启动浏览器、坏样例）、358ms（复用浏览器、修正样例）、171ms（图片路径比较）。这是 480×360 本机固定样例耗时，不承诺其他页面或平台导出的耗时。分支为 `feature/visual-fidelity-checks`，遵循此前“验证后再询问是否合并”的要求，本次不自动更新 master 或客户端配置。
+
+## 用户批准后本地合并
+
+用户随后明确选择“合入本地 master”。功能提交 `7ad415d` 已快进合入主目录，主目录 `npm install`、构建成功。主目录原有脚本/依赖、已有桥接逻辑和未提交内容均保留，4 个重叠文件经三方合并；其余 141 个既有文件逐个 SHA-256 一致，保护快照和 stash 留在本机。仅 package-lock 的新增条目产生冲突，合并保留 OpenCV/Sharp 与原有 TOML/插件类型依赖，锁文件和安装均验证成功。
+
+主目录全套回归首轮因高并发使既有插件 UI 用例超过默认 5 秒（199 项通过、1 超时），未计通过；保持原有测试不改，执行 `npx vitest run --maxWorkers=2 --minWorkers=1` 后 200 项通过、3 项外部 live 跳过。最终日志为主目录 `.lanhu/acceptance/visual-fidelity-master-final-tests.log`。
+
+主目录生产 stdio 运行 `node scripts/verify-visual-fidelity.mjs` 再次通过，证据 `.lanhu/acceptance/visual-fidelity-2026-11-27T10-54-11-996Z/report.json`。故障 78.677662%、修正 100%；实际字体与背景 404 被识别，复用一个截图浏览器。故障示例查看器 `.lanhu/visual-reports/b3691945-b79e-4a3a-b858-3e0d2b78f811/index.html`，修正示例 `.lanhu/visual-reports/62af401e-0092-4cb2-b106-35b33c28b8b4/index.html`。主目录可运行产物已更新，常驻启动器在当前请求结束后加载新 worker，不要求重启设计插件。没有推送远程，没有把本机样例称作用户业务页面还原。
