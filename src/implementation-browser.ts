@@ -12,6 +12,11 @@ export interface BrowserElement {
   style: Record<string, string>; actualFonts?: Array<{ familyName: string; isCustomFont: boolean; glyphCount: number }>;
   cssSources?: Array<{ selector: string; url?: string; line?: number; designComment?: string }>;
 }
+export interface ImplementationResource {
+  url: string;
+  uses: Array<{ url: string; kind: string; selector: string; backgroundOwners?: string[] }>;
+  status: string; mimeType?: string; bytes?: number; sha256?: string; error?: string;
+}
 export interface CaptureOptions { url: string; width: number; height: number; selector?: string; fullPage?: boolean; selectors?: string[] }
 export function assertImplementationUrl(raw: string): string {
   const value = new URL(raw);
@@ -65,7 +70,7 @@ export function createImplementationBrowser(config: AppConfig) {
           const root = selector ? document.querySelector(selector)! : document.body;
           const origin = selector ? root.getBoundingClientRect() : { x: 0, y: 0 };
           const all = [root, ...root.querySelectorAll("*")];
-          const elements: BrowserElement[] = [], resources: Array<{ url: string; kind: string; selector: string }> = [];
+          const elements: BrowserElement[] = [], resources: ImplementationResource["uses"] = [];
           const brokenImages: Array<{ selector: string; url: string }> = [];
           const cssPath = (element: Element) => {
             const explicit = selectors?.find(selector => document.querySelectorAll(selector).length === 1 && element.matches(selector));
@@ -82,6 +87,22 @@ export function createImplementationBrowser(config: AppConfig) {
             }
             return parts.join(" > ");
           };
+          const backgroundOwners = (element: Element, pseudo: string | null = null) => {
+            const rect = element.getBoundingClientRect(), selectors: string[] = [];
+            if (pseudo) {
+              const style = getComputedStyle(element, pseudo);
+              const sizes = [parseFloat(style.width), parseFloat(style.height), parseFloat(style.left), parseFloat(style.top)];
+              if (!sizes.every(Number.isFinite) || Math.abs(sizes[0] - rect.width) > 1 || Math.abs(sizes[1] - rect.height) > 1 || !["absolute", "fixed"].includes(style.position) || sizes[2] !== 0 || sizes[3] !== 0) return selectors;
+            }
+            selectors.push(cssPath(element));
+            let child = element, parent = element.parentElement;
+            while (parent && root.contains(parent) && parent.firstElementChild === child) {
+              const parentRect = parent.getBoundingClientRect();
+              if (!["x", "y", "width", "height"].every(key => Math.abs((rect as any)[key] - (parentRect as any)[key]) < 1)) break;
+              selectors.push(cssPath(parent)); child = parent; parent = parent.parentElement;
+            }
+            return selectors;
+          };
           let visible = 0;
           for (const element of all) {
             const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
@@ -96,13 +117,13 @@ export function createImplementationBrowser(config: AppConfig) {
             elements.push({ selector, nodeId: element.getAttribute("data-design-node-id") || undefined, tag: element.tagName.toLowerCase(), text, depth, childCount: element.children.length, rect: { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }, style: selected });
             if (element instanceof HTMLImageElement) {
               if (!element.naturalWidth) brokenImages.push({ selector, url: element.currentSrc || element.src });
-              if (element.currentSrc || element.src) resources.push({ url: element.currentSrc || element.src, kind: "image", selector });
+              if (element.currentSrc || element.src) resources.push({ url: element.currentSrc || element.src, kind: "image", selector, backgroundOwners: backgroundOwners(element) });
             }
             for (const pseudo of [null, "::before", "::after"] as const) {
               const computed = pseudo ? getComputedStyle(element, pseudo) : style;
               if (pseudo && ["none", "normal"].includes(computed.content)) continue;
               for (const key of ["backgroundImage", "maskImage"] as const) for (const match of computed[key].matchAll(/url\(["']?([^"')]+)["']?\)/g)) {
-                resources.push({ url: new URL(match[1], document.baseURI).href, kind: key + (pseudo || ""), selector });
+                resources.push({ url: new URL(match[1], document.baseURI).href, kind: key + (pseudo || ""), selector, backgroundOwners: key === "backgroundImage" ? backgroundOwners(element, pseudo) : [] });
               }
             }
           }
@@ -135,7 +156,7 @@ export function createImplementationBrowser(config: AppConfig) {
             } catch (error) { fontDiagnostics.push(`${element.selector}: ${error instanceof Error ? error.message : error}`); }
           }
         } finally { await cdp.detach(); }
-        const resources: Array<{ url: string; uses: typeof snapshot.resources; status: string; mimeType?: string; bytes?: number; sha256?: string; error?: string }> = [];
+        const resources: ImplementationResource[] = [];
         const unique = [...new Set(snapshot.resources.map(r => r.url))];
         let next = 0;
         await Promise.all(Array.from({ length: Math.min(4, unique.length) }, async () => {

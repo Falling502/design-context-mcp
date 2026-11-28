@@ -20,7 +20,7 @@ describe("extraction visual health", () => {
     const root = await mkdtemp(join(tmpdir(), "visual-source-"));
     const png = await sharp({ create: { width: 120, height: 80, channels: 4, background: "#fff" } }).png().toBuffer();
     const sourceUrl = "https://figma.com/image.png", url = "https://www.figma.com/design/test/Test?node-id=1-2";
-    const selectedNode = { id: "1:2", name: "Card", type: "FRAME", width: 120, height: 80, children: [{ id: "1:3", name: "Hidden", type: "TEXT", visible: false, characters: "keep" }] };
+    const selectedNode = { id: "1:2", name: "Card", type: "FRAME", width: 120, height: 80, fills: [{ type: "IMAGE", imageHash: "a".repeat(40), scaleMode: "FILL" }], children: [{ id: "1:3", name: "Hidden", type: "TEXT", visible: false, characters: "keep" }] };
     const page = { url, title: "Test", text: "", html: "", links: [], viewport: { width: 120, height: 80 }, performanceUrls: [sourceUrl], responses: [], apiResponses: [], designContext: { source: "figma-local-plugin", selectedNodeId: "1:2", selectedNode, selectedNodeImage: { nodeId: "1:2", sourceUrl } }, close: async () => undefined };
     const requestAsset = vi.fn(async () => ({ status: 200, contentType: "image/png", body: png }));
     const server = createMcpServer({ config: loadConfig({ LANHU_PROJECT_ROOT: root }), manager: { openPage: async () => page, requestAsset } as any });
@@ -33,6 +33,7 @@ describe("extraction visual health", () => {
       expect(data.imageChecks[0].imageHealth).toMatchObject({ decodable: true, lowInformation: true, width: 120, height: 80 });
       expect(data.designContext.selectedNode).toEqual(selectedNode);
       expect(data.implementationGuide.nodes[1].usage).toBe("hidden-reserve");
+      expect(data.implementationGuide.nodes[0].background.priority).toBe("image");
       expect(requestAsset).toHaveBeenCalledTimes(1);
     } finally { await server.close(); await rm(root, { recursive: true, force: true }); }
   });

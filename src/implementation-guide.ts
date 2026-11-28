@@ -1,11 +1,13 @@
-import type { BrowserElement } from "./implementation-browser.js";
+import type { BrowserElement, ImplementationResource } from "./implementation-browser.js";
 import { classifyFigmaLayers } from "./figma-visibility.js";
-import type { LayerVisibility } from "./types.js";
+import type { AssetSummary, LayerVisibility } from "./types.js";
+import { cardBackground, type BackgroundImageLayer, type CardBackground } from "./card-background.js";
 
 export const IMPLEMENTATION_RULES = [
   "按业务语义组织 main/section/article/button 等元素；设计 GROUP/FRAME 不等于必须新增 DOM 容器。",
   "优先正常文档流、Flex/Grid、gap 和容器 padding；设计绝对坐标用于核对，不逐层复制成 absolute/top/left。",
   "卡片底色、渐变、边框和圆角优先写在卡片本身；真正覆盖的装饰/角标才使用 relative 容器和 absolute 子元素。",
+  "卡片有启用的背景图片时优先下载并使用该节点原图（CSS/WXSS background-image 或等效图片层）；纯色只作为真实底色，不能用纯色/渐变替代背景原图。按设计 FILL/FIT/TILE/CROP、透明度和叠层顺序还原，找不到原图就报缺失。",
   "图片保持原始来源和宽高比，多图叠放只按真实层序、透明度和遮罩；不把整页原图当实现背景。",
   "每个组件一组明确类名，公共色值/间距/字体使用 CSS 变量；避免重复覆盖、深层选择器和无意义包装层。",
   "关键元素写 data-design-node-id；对应 CSS 块写 /* design-node: <id>; role: <用途>; layout: <布局依据> */，便于核对节点和样式。",
@@ -17,10 +19,11 @@ export interface ExpectedElement {
   fontFamily?: string; fontSize?: number; fontWeight?: number; lineHeight?: number; letterSpacing?: number;
   color?: string; backgroundColor?: string; width?: number; height?: number; layoutMode?: string;
   gap?: number; paddingTop?: number; paddingRight?: number; paddingBottom?: number; paddingLeft?: number; borderRadius?: number; opacity?: number;
+  backgroundImages?: BackgroundImageLayer[];
 }
 const rgb = (value: any) => value && [value.r, value.g, value.b].every(Number.isFinite) ? `rgb(${Math.round(value.r * 255)}, ${Math.round(value.g * 255)}, ${Math.round(value.b * 255)})` : undefined;
-export function buildImplementationGuide(selectedNode: any, layerVisibility?: LayerVisibility[]) {
-  const nodes: Array<{ nodeId: string; name: string; type: string; usage: string; expected: ExpectedElement; suggestion: string; comment: string }> = [];
+export function buildImplementationGuide(selectedNode: any, layerVisibility?: LayerVisibility[], assets: AssetSummary[] = []) {
+  const nodes: Array<{ nodeId: string; name: string; type: string; usage: string; expected: ExpectedElement; suggestion: string; comment: string; background?: CardBackground }> = [];
   if (selectedNode?.id) {
     const visibility = layerVisibility ? new Map(layerVisibility.map(layer => [layer.nodeId, layer])) : classifyFigmaLayers(selectedNode);
     const visit = (node: any) => {
@@ -29,6 +32,7 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
       const fill = enabledFills.length === 1 && enabledFills[0].type === "SOLID" && (enabledFills[0].opacity === undefined || enabledFills[0].opacity === 1) ? enabledFills[0] : undefined;
       const autoLayout = ["HORIZONTAL", "VERTICAL"].includes(node.layoutMode);
       const backgroundNode = ["FRAME", "RECTANGLE", "COMPONENT", "INSTANCE", "COMPONENT_SET"].includes(node.type);
+      const background = cardBackground(node, visibility, assets);
       const family = typeof style.fontFamily === "string" ? style.fontFamily : typeof node.fontName?.family === "string" ? node.fontName.family : undefined;
       const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
       const lineHeight = number(style.lineHeightPx) ?? (node.lineHeight?.unit === "PIXELS" ? number(node.lineHeight.value) : undefined);
@@ -37,9 +41,10 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
         fontSize: number(style.fontSize), fontWeight: number(style.fontWeight), lineHeight, letterSpacing,
         ...(fill && (node.type === "TEXT" || backgroundNode) ? { [node.type === "TEXT" ? "color" : "backgroundColor"]: rgb(fill.color) } : {}),
         width: number(node.width) ?? number(node.absoluteBoundingBox?.width), height: number(node.height) ?? number(node.absoluteBoundingBox?.height), layoutMode: node.layoutMode,
-        ...(autoLayout ? { gap: number(node.itemSpacing), paddingTop: number(node.paddingTop), paddingRight: number(node.paddingRight), paddingBottom: number(node.paddingBottom), paddingLeft: number(node.paddingLeft) } : {}), borderRadius: backgroundNode ? number(node.cornerRadius) : undefined, opacity: number(node.opacity) };
-      const suggestion = ["HORIZONTAL", "VERTICAL"].includes(node.layoutMode) ? `Flex ${node.layoutMode === "HORIZONTAL" ? "row" : "column"}；保留真实 gap/padding` : node.type === "TEXT" ? "语义文字元素；按字体分段核对，不把所有文字转图片" : "按语义决定是否需要容器；坐标仅作核对，不自动生成定位样式";
-      nodes.push({ nodeId: node.id, name: node.name, type: node.type, usage: visibility.get(node.id)!.usage, expected, suggestion, comment: `/* design-node: ${node.id}; role: ${String(node.name || node.type).replace(/\*\//g, "")}; layout: 请填写业务布局依据 */` });
+        ...(autoLayout ? { gap: number(node.itemSpacing), paddingTop: number(node.paddingTop), paddingRight: number(node.paddingRight), paddingBottom: number(node.paddingBottom), paddingLeft: number(node.paddingLeft) } : {}), borderRadius: backgroundNode ? number(node.cornerRadius) : undefined, opacity: number(node.opacity), ...(background ? { backgroundImages: background.images } : {}) };
+      let suggestion = ["HORIZONTAL", "VERTICAL"].includes(node.layoutMode) ? `Flex ${node.layoutMode === "HORIZONTAL" ? "row" : "column"}；保留真实 gap/padding` : node.type === "TEXT" ? "语义文字元素；按字体分段核对，不把所有文字转图片" : "按语义决定是否需要容器；坐标仅作核对，不自动生成定位样式";
+      if (background) suggestion += "；优先使用背景原图，纯色仅作底色；按记录的缩放/裁剪/平铺和原始层序还原，不新增无意义定位容器";
+      nodes.push({ nodeId: node.id, name: node.name, type: node.type, usage: visibility.get(node.id)!.usage, expected, suggestion, ...(background ? { background } : {}), comment: `/* design-node: ${node.id}; role: ${String(node.name || node.type).replace(/\*\//g, "")}; layout: 请填写业务布局依据${background ? "; background: 使用节点原图，禁止纯色替代" : ""} */` });
       for (const child of node.children || []) visit(child);
     }; visit(selectedNode);
   }
@@ -47,7 +52,7 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
 }
 
 export interface StyleIssue { code: string; severity: "error" | "warning"; selector?: string; nodeId?: string; expected?: unknown; actual?: unknown; message: string }
-export function auditImplementation(elements: BrowserElement[], expected: ExpectedElement[]) {
+export function auditImplementation(elements: BrowserElement[], expected: ExpectedElement[], resources: ImplementationResource[] = []) {
   const issues: StyleIssue[] = [], checked: Array<{ nodeId?: string; selector: string; properties: string[] }> = [];
   const family = (v: string) => v.toLowerCase().replace(/["']/g, "").trim();
   const numeric = ["fontSize", "fontWeight", "lineHeight", "letterSpacing", "width", "height", "gap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderRadius", "opacity"] as const;
@@ -84,6 +89,20 @@ export function auditImplementation(elements: BrowserElement[], expected: Expect
     if (desired.layoutMode && ["HORIZONTAL", "VERTICAL"].includes(desired.layoutMode)) {
       properties.push("layoutMode"); if (!["flex", "inline-flex", "grid", "inline-grid"].includes(element.style.display)) mismatch("layoutMode", "flex/grid", element.style.display);
       else if (element.style.display.includes("flex") && element.style.flexDirection !== (desired.layoutMode === "HORIZONTAL" ? "row" : "column")) mismatch("flexDirection", desired.layoutMode === "HORIZONTAL" ? "row" : "column", element.style.flexDirection);
+    }
+    if (desired.backgroundImages?.length) {
+      properties.push("backgroundImages");
+      const backgroundResources = resources.filter(resource => resource.uses.some(use => use.backgroundOwners?.includes(element.selector)));
+      // Direct CSS URLs are enough to establish presence in a minimal caller;
+      // browser-backed calls additionally verify decoded bytes and identity.
+      const hasImage = /url\(/i.test(element.style.backgroundImage || "") || backgroundResources.length > 0;
+      if (!hasImage) issues.push({ code: "BACKGROUND_IMAGE_MISSING", severity: "error", nodeId: desired.nodeId, selector: element.selector, message: "设计卡片含背景原图，实现却未使用背景图片；不能用纯色或渐变替代。" });
+      else for (const image of desired.backgroundImages) {
+        const match = backgroundResources.find(resource => resource.status === "passed" && (image.sha256 ? resource.sha256 === image.sha256 : image.sourceUrl ? resource.url === image.sourceUrl : false));
+        if (match) continue;
+        if (backgroundResources.length && (image.sha256 || image.sourceUrl)) issues.push({ code: "BACKGROUND_IMAGE_MISMATCH", severity: "error", nodeId: desired.nodeId, selector: element.selector, expected: image, actual: backgroundResources.map(resource => ({ url: resource.url, sha256: resource.sha256, status: resource.status })), message: "背景图片缺失、下载失败或与该设计节点原素材不一致。" });
+        else issues.push({ code: "BACKGROUND_IMAGE_UNVERIFIED", severity: "warning", nodeId: desired.nodeId, selector: element.selector, expected: image, message: "存在图片但尚未核对该节点原素材；需下载原图并核对 SHA-256，不能仅凭颜色/文件名通过。" });
+      }
     }
     checked.push({ nodeId: desired.nodeId, selector: element.selector, properties });
   }

@@ -579,7 +579,7 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     }
     const imageChecks = selected ? await verifyExtractedThumbnails(manager, [{ id: selected.nodeId, name: selected.nodeId, pageUrl: url, thumbnailUrl: selected.sourceUrl }], url, config.maxDownloadBytes, true) : undefined;
     const extractionHealth = { scope: "selected-original-only", status: imageChecks?.length ? imageChecks.some(check => check.imageInspectionSkipped) ? "not-checked" : imageChecks.some(check => check.imageHealth?.warnings.length) ? "needs-review" : "passed" : "not-checked", unchecked: ["全部当前素材需调用 design_validate_extraction", "实现字体/样式/还原度需调用 design_compare_implementation"] };
-    return { content: [textContent({ provider: resolved, ...summary, ...(designContext ? { designContext, implementationGuide: buildImplementationGuide(page.designContext?.selectedNode, page.designContext?.layerVisibility) } : {}), ...(imageChecks ? { imageChecks } : {}), extractionHealth })] };
+    return { content: [textContent({ provider: resolved, ...summary, ...(designContext ? { designContext, implementationGuide: buildImplementationGuide(page.designContext?.selectedNode, page.designContext?.layerVisibility, summary.assets) } : {}), ...(imageChecks ? { imageChecks } : {}), extractionHealth })] };
   }, { figma: { images: includeAssets === false ? "none" : "selected", nodeContent: true } })));
 
   server.registerTool("design_export_page", {
@@ -744,7 +744,9 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     if (!selected) throw new McpError("PAGE_NOT_FOUND", "未找到所选页面原图。", "使用准确画板链接，不使用其他节点或截图替代。");
     const verified = await flowThumbnailContent(manager, [selected], url, config.maxDownloadBytes), original = verified.content[0];
     return { body: Buffer.from(original.data, "base64"), mimeType: original.mimeType, sourceUrl: selected.thumbnailUrl!, pageUrl: url, pageId: id, node: page.designContext?.selectedNode, layerVisibility: page.designContext?.layerVisibility, assets: summary.assets, hiddenAssets: summary.hiddenAssets || [] };
-  }, { figma: { images: includeImage ? "selected" : "none", nodeContent: true } }) });
+  // Resource handles are lazy: the guide needs exact fill URLs, but the
+  // includeImage=false branch above never downloads or exports them.
+  }, { figma: { images: "selected", nodeContent: true } }) });
   const closeWithEditor = server.close.bind(server);
   server.close = async () => { await visualTools.close(); await closeWithEditor(); };
   return server;

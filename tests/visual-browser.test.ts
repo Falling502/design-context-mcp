@@ -3,11 +3,14 @@ import { once } from "node:events";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerVisualTools } from "../src/visual-tools.js";
 import { createImplementationBrowser, assertImplementationUrl } from "../src/implementation-browser.js";
 import { auditImplementation, buildImplementationGuide } from "../src/implementation-guide.js";
 import { createMcpServer } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
+import { createHash } from "node:crypto";
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0).reverse()) await close(); });
@@ -20,14 +23,15 @@ async function fixture() {
     if (req.url?.includes("missing")) { res.writeHead(404); res.end("missing"); return; }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     const bad = req.url?.includes("bad");
+    const mode = req.url || "";
     res.end(`<!doctype html><html><style>
       * {box-sizing:border-box} body{margin:0;background:#fff;font-family:Arial,sans-serif}
       /* design-node: 1:2; role: heading; layout: normal flow */
       #title {font-family:${bad ? "MissingVisualFont,serif" : "Arial,sans-serif"};font-size:${bad ? 30 : 24}px;font-weight:400;margin:20px}
-      .card{margin:20px;padding:16px;display:flex;gap:12px;background:#eee;border-radius:12px}
+      .card{margin:20px;padding:16px;display:flex;gap:12px;background:#eee${mode.includes("card-image") ? " url(/icon.svg) center/cover" : mode.includes("card-gradient") ? " linear-gradient(red, blue)" : ""};border-radius:12px;position:relative}
       .icon{width:20px;height:20px;background:url(/icon.svg)}
       .card::before{content:"";display:block;width:20px;height:20px;background:url(/${bad ? "missing" : "icon"}.svg)}
-      </style><main><h1 id="title" data-design-node-id="1:2">Visual test</h1><article class="card"><span class="icon"></span><p>内容 Details</p><img src="/${bad ? "bad" : "icon"}.svg" width="20" height="20"></article></main></html>`);
+      </style><main><h1 id="title" data-design-node-id="1:2">Visual test</h1><article class="card" id="card"><span class="icon"></span><p>内容 Details</p><img src="/${bad ? "bad" : "icon"}.svg" width="20" height="20"></article></main></html>`);
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   cleanups.push(() => new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve())));
@@ -37,6 +41,46 @@ async function fixture() {
   return { url, directory, config, browser };
 }
 describe("real Chromium visual checks", () => {
+  it("keeps platform background requirements for explicit mappings and fails unavailable source bytes", async () => {
+    const f = await fixture();
+    const original = await f.browser.capture({ url: f.url + "/card-image", width: 480, height: 320 });
+    const hash = "b".repeat(40), sourceUrl = `https://figma.com/fill.svg?hash=${hash}`;
+    const node = { id: "card-node", name: "Card", type: "FRAME", fills: [{ type: "IMAGE", imageHash: hash, scaleMode: "FILL" }] };
+    let status = 200, contentType = "image/svg+xml";
+    const requestAsset = vi.fn(async () => ({ status, contentType, body: Buffer.from(svg) }));
+    const server = new McpServer({ name: "background-integration", version: "1" });
+    const visual = registerVisualTools(server, { config: f.config, manager: { requestAsset } as any, loadReference: async () => ({ body: original.screenshot, mimeType: "image/png", pageId: node.id, pageUrl: "https://www.figma.com/design/test/Test", sourceUrl: "https://figma.com/page.png", node, assets: [{ nodeId: node.id, url: sourceUrl, resourceRole: "image-fill", usage: "current-page" }], hiddenAssets: [] } as any) });
+    cleanups.push(async () => { await visual.close(); await server.close(); });
+    const handler = (server as any)._registeredTools.design_compare_implementation.handler;
+    const input = { designUrl: "https://www.figma.com/design/test/Test", implementationUrl: f.url + "/card-image", viewport: { width: 480, height: 320 }, expectedElements: [{ selector: "#card", nodeId: node.id, backgroundImages: [] }] };
+    const verified = JSON.parse((await handler(input, {})).content[0].text);
+    expect(verified.status).toBe("passed");
+    expect(verified.styleAudit.backgroundSourceChecks[0].sha256).toBe(createHash("sha256").update(svg).digest("hex"));
+    expect(verified.styleAudit.checked[0].properties).toContain("backgroundImages");
+    expect(requestAsset).toHaveBeenCalledTimes(1);
+    status = 404;
+    const unavailable = JSON.parse((await handler(input, {})).content[0].text);
+    expect(unavailable.status).toBe("failed");
+    expect(unavailable.resourceErrors.some((error: any) => error.sourceUrl === sourceUrl)).toBe(true);
+    status = 200; contentType = "application/octet-stream";
+    const invalidMime = JSON.parse((await handler(input, {})).content[0].text);
+    expect(invalidMime.status).toBe("failed");
+    expect(invalidMime.resourceErrors.some((error: any) => error.sourceUrl === sourceUrl)).toBe(true);
+  }, 20000);
+  it("rejects replacing card backgrounds with solid/gradient despite unrelated icons and verifies the original bytes", async () => {
+    const f = await fixture();
+    const required = [{ selector: "#card", backgroundImages: [{ nodeId: "card-node", fillIndex: 0, origin: "node-fill" as const, sha256: createHash("sha256").update(svg).digest("hex") }] }];
+    for (const route of ["/card-solid", "/card-gradient"]) {
+      const captured = await f.browser.capture({ url: f.url + route, width: 480, height: 320, selectors: ["#card"] });
+      const checked = auditImplementation(captured.elements, required, captured.resources);
+      expect(checked.issues.some(issue => issue.code === "BACKGROUND_IMAGE_MISSING")).toBe(true);
+    }
+    const captured = await f.browser.capture({ url: f.url + "/card-image", width: 480, height: 320, selectors: ["#card"] });
+    expect(auditImplementation(captured.elements, required, captured.resources).passed).toBe(true);
+    const wrong = [{ ...required[0], backgroundImages: [{ ...required[0].backgroundImages[0], sha256: "a".repeat(64) }] }];
+    expect(auditImplementation(captured.elements, wrong, captured.resources).issues.some(issue => issue.code === "BACKGROUND_IMAGE_MISMATCH")).toBe(true);
+    expect(captured.browserLaunches).toBe(1);
+  }, 20000);
   it("reuses the browser and verifies pseudo background bytes, actual fonts and CSS annotation", async () => {
     const f = await fixture();
     const good = await f.browser.capture({ url: f.url, width: 480, height: 320 });
