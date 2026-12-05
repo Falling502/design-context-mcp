@@ -6,13 +6,15 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AppConfig } from "./config.js";
 import type { AssetSummary, LayerVisibility } from "./types.js";
 import type { BrowserManager } from "./browser.js";
+import type { DesignProviderId } from "./providers/types.js";
 import { errorToJson, McpError } from "./errors.js";
 import { createImplementationBrowser } from "./implementation-browser.js";
 import { buildImplementationGuide, auditImplementation, type ExpectedElement } from "./implementation-guide.js";
 import { compareImages, DEFAULT_VISUAL_THRESHOLDS, inspectImage } from "./visual-image.js";
 import { downloadAsset } from "./downloads.js";
+import { judgeVisualPair } from "./visual-judge.js";
 
-export interface VisualReference { body: Buffer; mimeType: string; sourceUrl: string; pageUrl: string; pageId: string; node?: any; layerVisibility?: LayerVisibility[]; assets: AssetSummary[]; hiddenAssets: AssetSummary[] }
+export interface VisualReference { provider?: DesignProviderId; body: Buffer; mimeType: string; sourceUrl: string; pageUrl: string; pageId: string; node?: any; layerVisibility?: LayerVisibility[]; assets: AssetSummary[]; hiddenAssets: AssetSummary[] }
 export interface VisualDependencies { config: AppConfig; manager: BrowserManager; loadReference: (url: string, pageId?: string, includeImage?: boolean) => Promise<VisualReference> }
 const text = (value: unknown) => ({ type: "text" as const, text: JSON.stringify(value, null, 2) });
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -39,7 +41,7 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
     const reference = await deps.loadReference(url, pageId, false), guide = buildImplementationGuide(reference.node, reference.layerVisibility, reference.assets);
     const folder = await reportFolder(), path = join(folder, "implementation-guide.json");
     await writeFile(path, JSON.stringify(guide, null, 2));
-    return { content: [text({ pageId: reference.pageId, sourceUrl: reference.sourceUrl, path, ...guide })] };
+    return { content: [text({ provider: reference.provider, pageId: reference.pageId, sourceUrl: reference.sourceUrl, path, ...guide })] };
   }));
 
   server.registerTool("design_validate_extraction", {
@@ -64,20 +66,21 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
         } catch (error) { failures.push({ nodeId: asset.nodeId, sourceUrl: asset.url, ...errorToJson(error) }); }
       }
     }));
-    const report = { scope: "selected-page-current-assets", status: failures.length || dimensionMismatch ? "failed" : imageHealth.warnings.length ? "needs-review" : "passed", source: { pageId: reference.pageId, sourceUrl: reference.sourceUrl, sha256: sha(reference.body), bytes: reference.body.length }, imageHealth, expectedSize, dimensionMismatch, assets: checks, failures, hiddenAssets: reference.hiddenAssets, counts: { expected: reference.assets.length, passed: checks.length, failed: failures.length, hiddenReserve: reference.hiddenAssets.length }, implementationGuide: buildImplementationGuide(reference.node, reference.layerVisibility, reference.assets), unverified: ["实现页还原度与实际字体需调用 design_compare_implementation；本工具不证明业务逻辑正确。"] };
+    const report = { scope: "selected-page-current-assets", status: failures.length || dimensionMismatch ? "failed" : imageHealth.warnings.length ? "needs-review" : "passed", source: { provider: reference.provider, pageId: reference.pageId, sourceUrl: reference.sourceUrl, sha256: sha(reference.body), bytes: reference.body.length }, imageHealth, expectedSize, dimensionMismatch, assets: checks, failures, hiddenAssets: reference.hiddenAssets, counts: { expected: reference.assets.length, passed: checks.length, failed: failures.length, hiddenReserve: reference.hiddenAssets.length }, implementationGuide: buildImplementationGuide(reference.node, reference.layerVisibility, reference.assets), unverified: ["实现页还原度与实际字体需调用 design_compare_implementation；本工具不证明业务逻辑正确。"] };
     const path = join(folder, "extraction-report.json"); await writeFile(path, JSON.stringify(report, null, 2));
     return { content: [text({ ...report, reportPath: path })], ...(failures.length || dimensionMismatch ? { isError: true } : {}) };
   }));
 
   server.registerTool("design_compare_implementation", {
     title: "检测页面还原度与样式问题",
-    description: "平台原图或明确本地参考图，对比实现 URL 的真实截图或实现图片。OpenCV 输出像素相似度、SSIM、局部差异、热图/叠加/并排图；默认 95% 门槛，同时检查实际字体、图片和背景、DOM 与 CSS 对应备注。不能把像素分数冒充全量验收。",
+    description: "平台原图或明确本地参考图，对比实现 URL 的真实截图或实现图片。OpenCV 输出像素相似度、SSIM、局部差异，检查字体/资源/CSS 映射；可选固定视觉模型按同一 JSON 结构辅助指出可见差异。模型只增加待复核项，不能覆盖确定性失败。",
     inputSchema: {
       designUrl: z.string().url().optional(), pageId: z.string().optional(), referencePath: z.string().optional(),
       implementationUrl: z.string().url().optional(), implementationPath: z.string().optional(),
       selector: z.string().max(500).optional(), fullPage: z.boolean().default(false),
       viewport: z.object({ width: z.number().int().min(32).max(4096), height: z.number().int().min(32).max(8192) }).optional(),
       expectedElements: z.array(expectedSchema).max(200).optional(),
+      useVisionJudge: z.boolean().optional().describe("用本机配置的固定视觉评审模型比较原图和实现图；需显式配置 LANHU_VISUAL_JUDGE_ENABLED。原图会发送给所配置的评审服务。"),
       thresholds: z.object({ minSimilarity: z.number().min(95).max(100).default(95), minSsim: z.number().min(0.95).max(1).default(0.95), pixelTolerance: z.number().int().min(0).max(16).default(16), maxLocalChangedRatio: z.number().min(0).max(0.15).default(0.15) }).optional(),
     },
   }, input => safely(async () => {
@@ -115,8 +118,19 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
     const warnings = [...health.warnings, ...(browser?.fontDiagnostics || []), ...(browser?.truncated ? ["DOM 超过 2000 元素，样式/资源覆盖不完整。"] : []), ...(!browser ? ["输入为实现图片，未检查实际字体、DOM、CSS 与资源链接。"] : [])];
     const mappedIds = new Set([...expected, ...inherited].map(node => node.nodeId).filter(Boolean));
     const unmappedDesignNodes = guide.nodes.filter(node => node.usage === "current-page" && !mappedIds.has(node.nodeId)).map(node => ({ nodeId: node.nodeId, name: node.name, type: node.type }));
-    const status = !comparison.passed || !styles.passed || resourceErrors.length ? "failed" : warnings.length || unmappedDesignNodes.length || styles.issues.some(issue => issue.severity === "warning") ? "needs-review" : "passed";
     const actualHealth = await inspectImage(implementation);
+    const visionJudge = await judgeVisualPair({
+      enabled: input.useVisionJudge ?? deps.config.visualJudgeEnabled,
+      config: deps.config,
+      reference: { bytes: original, mimeType: reference?.mimeType || `image/${health.format === "jpeg" ? "jpeg" : health.format}` },
+      implementation: { bytes: implementation, mimeType: `image/${actualHealth.format === "jpeg" ? "jpeg" : actualHealth.format}` },
+      comparison: comparison.sideBySide,
+      changedRegions: comparison.regions,
+    });
+    let status = !comparison.passed || !styles.passed || resourceErrors.length ? "failed" : warnings.length || unmappedDesignNodes.length || styles.issues.some(issue => issue.severity === "warning") ? "needs-review" : "passed";
+    // The language model can add a review requirement, but it cannot override
+    // deterministic failures or certify an otherwise unverified implementation.
+    if (visionJudge.status !== "disabled" && (visionJudge.status !== "completed" || visionJudge.findings?.length) && status === "passed") status = "needs-review";
     const extension = (format: string | undefined) => format === "jpeg" ? "jpg" : format || "bin";
     const files = { reference: join(folder, `reference.${extension(health.format)}`), implementation: join(folder, `implementation.${extension(actualHealth.format)}`), heatmap: join(folder, "heatmap.png"), overlay: join(folder, "overlay.png"), sideBySide: join(folder, "side-by-side.png"), viewer: join(folder, "index.html"), report: join(folder, "report.json") };
     // Keep input bytes intact. Visualization PNGs are distinct derived files.
@@ -124,9 +138,9 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
     for (const key of ["heatmap", "overlay", "sideBySide"] as const) await writeFile(files[key], comparison[key]);
     const { screenshot: _screenshot, ...browserAudit } = browser || { screenshot: undefined };
     const { heatmap: _heatmap, overlay: _overlay, sideBySide: _sideBySide, ...visual } = comparison;
-    const report = { schemaVersion: 1, status, visualPassed: comparison.passed, scope: "one-page-at-recorded-viewport", elapsedMs: Date.now() - started, ...visual, source: reference ? { origin: "platform-original", pageId: reference.pageId, pageUrl: reference.pageUrl, sourceUrl: reference.sourceUrl } : { origin: "user-supplied-local-reference", path: input.referencePath, platformIdentityVerified: false }, hashes: { reference: sha(original), implementation: sha(implementation) }, imageHealth: health, styleAudit: { ...styles, unmappedDesignNodes, backgroundSourceChecks }, resourceErrors, warnings, browser: browserAudit, implementationGuide: guide, files, semanticModel: { status: "not-installed", researched: "https://github.com/LMDHQ-0420/Vision-Jev", role: "可选语义判断；未运行，不计入通过条件" }, unverified: ["未映射的元素样式和交互业务逻辑不计通过；SSIM/像素相似度不是正确率概率。"] };
+    const report = { schemaVersion: 1, status, visualPassed: comparison.passed, scope: "one-page-at-recorded-viewport", elapsedMs: Date.now() - started, ...visual, source: reference ? { origin: "platform-original", provider: reference.provider, pageId: reference.pageId, pageUrl: reference.pageUrl, sourceUrl: reference.sourceUrl } : { origin: "user-supplied-local-reference", path: input.referencePath, platformIdentityVerified: false }, hashes: { reference: sha(original), implementation: sha(implementation) }, imageHealth: health, styleAudit: { ...styles, unmappedDesignNodes, backgroundSourceChecks }, resourceErrors, warnings, browser: browserAudit, implementationGuide: guide, files, visualJudge: visionJudge, unverified: ["视觉模型的差异描述属于辅助复核，不读取 CSS 或真实字体；样式/资源仍以结构化检查为准。", "未映射的元素样式和交互业务逻辑不计通过；SSIM/像素相似度不是正确率概率。"] };
     await writeFile(files.report, JSON.stringify(report, null, 2));
-    await writeFile(files.viewer, `<!doctype html><html lang="zh"><meta charset="utf-8"><title>设计还原检查</title><style>body{font:15px system-ui;margin:24px;background:#f5f6f8;color:#17202a}nav{display:flex;gap:16px;margin:16px 0}img{max-width:100%;border:1px solid #ccc}pre{white-space:pre-wrap}button{padding:8px}section{overflow:auto}</style><h1>设计还原检查：${escape(status)}</h1><p>像素相似度 ${visual.metrics.similarity.toFixed(2)}% · SSIM ${visual.metrics.ssim.toFixed(4)} · 最大局部差异 ${(visual.metrics.maxLocalChangedRatio * 100).toFixed(2)}%</p><p>左：参考原图；右：实现图。原图未缩放、替换或裁剪。展示缩放不影响记录的原始像素。</p><nav><a href="side-by-side.png">并排原尺寸</a><a href="heatmap.png">差异热图</a><a href="overlay.png">50% 叠加</a><a href="report.json">完整报告与节点/CSS 对应</a></nav><section><img src="side-by-side.png" alt="参考图与实现图并排对比"></section><h2>待修复与未验证</h2><pre>${escape(JSON.stringify({ resourceErrors, styles: styles.issues, warnings }, null, 2))}</pre></html>`);
+    await writeFile(files.viewer, `<!doctype html><html lang="zh"><meta charset="utf-8"><title>设计还原检查</title><style>body{font:15px system-ui;margin:24px;background:#f5f6f8;color:#17202a}nav{display:flex;gap:16px;margin:16px 0}img{max-width:100%;border:1px solid #ccc}pre{white-space:pre-wrap}button{padding:8px}section{overflow:auto}</style><h1>设计还原检查：${escape(status)}</h1><p>像素相似度 ${visual.metrics.similarity.toFixed(2)}% · SSIM ${visual.metrics.ssim.toFixed(4)} · 最大局部差异 ${(visual.metrics.maxLocalChangedRatio * 100).toFixed(2)}%</p><p>左：参考原图；右：实现图。原图未缩放、替换或裁剪。展示缩放不影响记录的原始像素。</p><nav><a href="side-by-side.png">并排原尺寸</a><a href="heatmap.png">差异热图</a><a href="overlay.png">50% 叠加</a><a href="report.json">完整报告与节点/CSS 对应</a></nav><section><img src="side-by-side.png" alt="参考图与实现图并排对比"></section><h2>视觉模型辅助评审</h2><pre>${escape(JSON.stringify(visionJudge, null, 2))}</pre><h2>待修复与未验证</h2><pre>${escape(JSON.stringify({ resourceErrors, styles: styles.issues, warnings }, null, 2))}</pre></html>`);
     const result = { ...report, browser: browser ? { url: browser.url, viewport: browser.viewport, fullPage: browser.fullPage, selector: browser.selector, browserLaunches: browser.browserLaunches, elements: browser.elements.length, resources: browser.resources.length, detail: files.report } : undefined, implementationGuide: { rules: guide.rules, nodeCount: guide.nodes.length, detail: files.report } };
     const previewKeys = ["sideBySide", "heatmap", "overlay"] as const;
     const inlineImages = previewKeys.reduce((sum, key) => sum + comparison[key].length, 0) <= 4 * 1024 * 1024;

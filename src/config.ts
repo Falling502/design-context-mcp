@@ -21,6 +21,13 @@ export interface AppConfig {
   aiApiKeyFile?: string;
   aiSettingsFile?: string;
   aiTimeoutMs?: number;
+  visualJudgeEnabled: boolean;
+  visualJudgeApiStyle: "openai-compatible" | "ollama";
+  visualJudgeBaseUrl?: string;
+  visualJudgeModel?: string;
+  visualJudgeApiKey?: string;
+  visualJudgeApiKeyFile?: string;
+  visualJudgeTimeoutMs: number;
   downloadDir: string;
   flowDir: string;
   browserExecutablePath?: string;
@@ -107,6 +114,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     aiApiKeyFile: resolveFromRoot(projectRoot, get("LANHU_AI_API_KEY_FILE"), ".auth/ai-api-key"),
     aiSettingsFile,
     aiTimeoutMs: parseNumber(getAi("LANHU_AI_TIMEOUT_MS", "timeoutMs"), 30_000, 1_000, 180_000),
+    visualJudgeEnabled: parseBoolean(get("LANHU_VISUAL_JUDGE_ENABLED"), false),
+    visualJudgeApiStyle: get("LANHU_VISUAL_JUDGE_API_STYLE") === "ollama" ? "ollama" : "openai-compatible",
+    visualJudgeBaseUrl: get("LANHU_VISUAL_JUDGE_BASE_URL") || undefined,
+    visualJudgeModel: get("LANHU_VISUAL_JUDGE_MODEL") || undefined,
+    visualJudgeApiKey: get("LANHU_VISUAL_JUDGE_API_KEY") || undefined,
+    visualJudgeApiKeyFile: resolveFromRoot(projectRoot, get("LANHU_VISUAL_JUDGE_API_KEY_FILE"), ".auth/visual-judge-api-key"),
+    visualJudgeTimeoutMs: parseNumber(get("LANHU_VISUAL_JUDGE_TIMEOUT_MS"), 90_000, 1_000, 300_000),
     downloadDir: resolveFromRoot(projectRoot, get("LANHU_DOWNLOAD_DIR"), "downloads"),
     flowDir: resolveFromRoot(projectRoot, get("LANHU_FLOW_DIR"), ".lanhu/flows"),
     browserExecutablePath: get("LANHU_BROWSER_EXECUTABLE_PATH") || undefined,

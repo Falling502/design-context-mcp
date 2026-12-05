@@ -24,6 +24,13 @@ describe("loadConfig", () => {
     expect(config.aiModel).toBeUndefined();
     expect(config.aiApiKey).toBeUndefined();
     expect(config.aiApiKeyFile).toContain("ai-api-key");
+    expect(config.visualJudgeEnabled).toBe(false);
+    expect(config.visualJudgeApiStyle).toBe("openai-compatible");
+    expect(config.visualJudgeBaseUrl).toBeUndefined();
+    expect(config.visualJudgeModel).toBeUndefined();
+    expect(config.visualJudgeApiKey).toBeUndefined();
+    expect(config.visualJudgeApiKeyFile).toContain("visual-judge-api-key");
+    expect(config.visualJudgeTimeoutMs).toBe(90_000);
     expect(config.mockplusStorageStatePath).toContain(".auth");
     expect(config.timeoutMs).toBe(4500);
     expect(config.maxDownloadBytes).toBe(1234);
@@ -45,6 +52,24 @@ describe("loadConfig", () => {
     expect(config.aiApiKey).toBe("local-key");
     expect(config.aiApiKeyFile?.replaceAll("\\", "/")).toBe("D:/project/.auth/custom-ai-key");
     expect(config.aiTimeoutMs).toBe(12000);
+  });
+
+  it("enables an independent, explicitly configured visual judge", () => {
+    const config = loadConfig({
+      LANHU_PROJECT_ROOT: "D:/project",
+      LANHU_VISUAL_JUDGE_ENABLED: "true",
+      LANHU_VISUAL_JUDGE_API_STYLE: "ollama",
+      LANHU_VISUAL_JUDGE_BASE_URL: "http://127.0.0.1:11434",
+      LANHU_VISUAL_JUDGE_MODEL: "llava:7b",
+      LANHU_VISUAL_JUDGE_API_KEY_FILE: ".auth/local-vision-key",
+      LANHU_VISUAL_JUDGE_TIMEOUT_MS: "150000",
+    });
+    expect(config.visualJudgeEnabled).toBe(true);
+    expect(config.visualJudgeApiStyle).toBe("ollama");
+    expect(config.visualJudgeBaseUrl).toBe("http://127.0.0.1:11434");
+    expect(config.visualJudgeModel).toBe("llava:7b");
+    expect(config.visualJudgeApiKeyFile?.replaceAll("\\", "/")).toBe("D:/project/.auth/local-vision-key");
+    expect(config.visualJudgeTimeoutMs).toBe(150_000);
   });
 
   it("loads persisted AI settings when environment values are absent", async () => {

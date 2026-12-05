@@ -41,6 +41,34 @@ async function fixture() {
   return { url, directory, config, browser };
 }
 describe("real Chromium visual checks", () => {
+  it("adds the same optional model review beside the fixed audit and never lets it clear hard failures", async () => {
+    const f = await fixture();
+    const baseline = await f.browser.capture({ url: f.url + "/card-image", width: 480, height: 320 });
+    const referencePath = join(f.directory, "judge-reference.png"); await writeFile(referencePath, baseline.screenshot);
+    let request: any;
+    const judgeServer = createServer(async (req, res) => {
+      const parts: Buffer[] = [];
+      for await (const part of req) parts.push(Buffer.from(part));
+      request = JSON.parse(Buffer.concat(parts).toString("utf8"));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ model: "fixed-reviewer", choices: [{ message: { content: JSON.stringify({ summary: "卡片背景被替换。", findings: [{ category: "imagery", severity: "high", description: "原图纹理缺失。" }] }) } }] }));
+    });
+    judgeServer.listen(0, "127.0.0.1"); await once(judgeServer, "listening");
+    cleanups.push(() => new Promise<void>((resolve, reject) => judgeServer.close(e => e ? reject(e) : resolve())));
+    const server = new McpServer({ name: "visual-judge-integration", version: "1" });
+    const visual = registerVisualTools(server, { config: { ...f.config, visualJudgeEnabled: true, visualJudgeBaseUrl: `http://127.0.0.1:${(judgeServer.address() as any).port}/v1`, visualJudgeModel: "fixed-reviewer" }, manager: {} as any, loadReference: async () => { throw new Error("platform loading is not used with referencePath"); } });
+    cleanups.push(async () => { await visual.close(); await server.close(); });
+    const handler = (server as any)._registeredTools.design_compare_implementation.handler;
+    const response = await handler({ referencePath, implementationUrl: f.url + "/card-gradient", viewport: { width: 480, height: 320 }, expectedElements: [{ selector: "#card", backgroundImages: [{ nodeId: "fixture:card", fillIndex: 0, sha256: "a".repeat(64), origin: "node-fill" }] }] }, {});
+    const report = JSON.parse(response.content[0].text);
+    expect(report.visualJudge).toMatchObject({ status: "completed", model: "fixed-reviewer", findings: [{ category: "imagery", severity: "high" }] });
+    expect(report.status).toBe("failed");
+    expect(report.styleAudit.issues.some((issue: any) => issue.code === "BACKGROUND_IMAGE_MISSING")).toBe(true);
+    expect(request.messages[1].content.filter((part: any) => part.type === "image_url")).toHaveLength(1);
+    expect(request.messages[1].content.find((part: any) => part.type === "text").text).toContain("变化区域");
+    expect(request.temperature).toBe(0);
+  }, 20000);
+
   it("keeps platform background requirements for explicit mappings and fails unavailable source bytes", async () => {
     const f = await fixture();
     const original = await f.browser.capture({ url: f.url + "/card-image", width: 480, height: 320 });

@@ -171,6 +171,8 @@ LANHU_AI_TIMEOUT_MS=30000
 
 卡片有背景原图时，优先使用该节点素材，纯色只保留为实际底色。实现指南从结构化节点中识别启用的图片填充和底层满幅图片，保留原始填充索引、缩放方式、透明度和资源标识；隐藏备用图和小图标不当作背景。比较时核对实际下载的原素材与实现资源 SHA-256，纯色/渐变替代、错误图片或下载失败均报错，来源无法核对则待审查。没有结构化图层的平台不会猜测背景归属；小程序截图仍只验证像素。范围、用法和浏览器实测见 [卡片背景原图优先](docs/card-background-images-acceptance.md)。
 
+不同生成模型可以继续编写页面，但视觉验收使用蓝湖、Figma 或 Mockplus 的同一页面原图和来源 ID、实现视口、OpenCV/字体/资源规则；还可配置单独的固定视觉评审模型，比较原图和实现截图并补充可见差异。评审结果不能覆盖像素、字体、原图来源或下载失败。此功能默认关闭；本机 Ollama 示例和边界见[跨模型视觉评审](docs/model-independent-visual-review.md)。它统一检查与修复反馈，不保证不同代码模型写出相同代码。
+
 速度优化建立在可追溯的原图校验之上：同一个 MCP 进程内，相同缩略图 URL 的进行中请求只会发起一次；一批页面最多同时下载 4 张，返回顺序仍与左侧顺序一致。校验失败的响应不会进入缓存，也不会用旧图、截图、封面或其他节点图片补齐，因此失败时仍会明确中止并保留原流程文件。
 
 还原布局时，优先调用带 `node-id` 的 Figma URL 或平台元素检查工具。Figma 文件结构先读取 Canvas 和直接顶层画板，指定节点再按需读取完整节点树，其中包含节点位置、尺寸、填充、描边、圆角、字体样式和子节点数据；内部组件不会自动冒充页面。蓝湖可用 `lanhu_list_elements` 和 `lanhu_inspect_element` 读取右侧真实标注值，缺失字段会标记为未知，不推测默认间距或字体。
@@ -246,6 +248,12 @@ Figma 插件通道的 `design_read_page` 和 `design_list_assets` 明确区分�
 | `LANHU_AI_API_KEY` | 无 | 可选本机环境变量；优先于密钥文件，不要提交到版本库 |
 | `LANHU_AI_SETTINGS_FILE` | `.auth/ai-settings.json` | 设置页保存的接口和模型配置文件 |
 | `LANHU_AI_TIMEOUT_MS` | `30000` | AI 优化请求超时 |
+| `LANHU_VISUAL_JUDGE_ENABLED` | `false` | 显式启用对比报告中的独立视觉模型评审 |
+| `LANHU_VISUAL_JUDGE_API_STYLE` | `openai-compatible` | 评审接口协议；本机 Ollama 使用 `ollama` 原生 JSON Schema |
+| `LANHU_VISUAL_JUDGE_BASE_URL` | 无 | 视觉模型的 OpenAI 兼容地址，例如本机 Ollama `http://127.0.0.1:11434/v1` |
+| `LANHU_VISUAL_JUDGE_MODEL` | 无 | 固定的视觉评审模型，例如已安装的 `llava:7b` |
+| `LANHU_VISUAL_JUDGE_API_KEY_FILE` | `.auth/visual-judge-api-key` | 视觉评审密钥文件；本机 Ollama 无需密钥 |
+| `LANHU_VISUAL_JUDGE_TIMEOUT_MS` | `90000` | 视觉评审请求超时，最大 300000 毫秒 |
 
 工具只接受 HTTPS 蓝湖、Figma、Mockplus 主域/子域页面；下载资源只接受对应平台 CDN 和对象存储 allowlist。输入外部 URL、内网地址或越界文件名会返回结构化错误。
 
