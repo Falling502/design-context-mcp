@@ -33,7 +33,7 @@ export interface LoadedPage {
     selectedNodeId: string | null;
     selectedNode: unknown;
     selectedNodeImage?: { nodeId: string; sourceUrl: string };
-    assetExclusions?: Array<{ nodeId: string; ownerNodeId: string; reason: "boolean-operand" }>;
+    assetExclusions?: Array<{ nodeId: string; ownerNodeId: string; reason: "boolean-operand" | "mask-definition" }>;
     selectedVisibility?: LayerVisibility;
     layerVisibility?: LayerVisibility[];
     plugin?: { fileKey: string; session: string; revision: number; identitySource: "plugin" | "user-confirmed"; schema: "figma-plugin-api" };

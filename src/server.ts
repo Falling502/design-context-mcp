@@ -738,12 +738,12 @@ export function createMcpServer(deps: ServerDependencies = {}): McpServer {
     const sidebar = designSidebarForPage(page, url, provider);
     const id = pageId || (provider === "figma" ? figmaRoute(url).nodeId : sidebar.activePageId);
     if (!id || (provider === "figma" && id !== figmaRoute(url).nodeId)) throw new McpError("PAGE_NOT_FOUND", "需提供准确页面 ID，Figma 必须与 node-id 一致。", "选择目标页面后再检查，不使用文件封面。");
-    if (!includeImage) return { provider, body: Buffer.alloc(0), mimeType: "", sourceUrl: url, pageUrl: url, pageId: id, node: page.designContext?.selectedNode, layerVisibility: page.designContext?.layerVisibility, assets: summary.assets, hiddenAssets: summary.hiddenAssets || [] };
+    if (!includeImage) return { provider, body: Buffer.alloc(0), mimeType: "", sourceUrl: url, pageUrl: url, pageId: id, node: page.designContext?.selectedNode, layerVisibility: page.designContext?.layerVisibility, assets: summary.assets, hiddenAssets: summary.hiddenAssets || [], assetExclusions: page.designContext?.assetExclusions };
     const selectedImage = page.designContext?.selectedNodeImage;
     const selected = selectedImage?.nodeId === id ? { id, name: id, pageUrl: url, thumbnailUrl: selectedImage.sourceUrl } : sidebar.pages.find(item => item.id === id);
     if (!selected) throw new McpError("PAGE_NOT_FOUND", "未找到所选页面原图。", "使用准确画板链接，不使用其他节点或截图替代。");
     const verified = await flowThumbnailContent(manager, [selected], url, config.maxDownloadBytes), original = verified.content[0];
-    return { provider, body: Buffer.from(original.data, "base64"), mimeType: original.mimeType, sourceUrl: selected.thumbnailUrl!, pageUrl: url, pageId: id, node: page.designContext?.selectedNode, layerVisibility: page.designContext?.layerVisibility, assets: summary.assets, hiddenAssets: summary.hiddenAssets || [] };
+    return { provider, body: Buffer.from(original.data, "base64"), mimeType: original.mimeType, sourceUrl: selected.thumbnailUrl!, pageUrl: url, pageId: id, node: page.designContext?.selectedNode, layerVisibility: page.designContext?.layerVisibility, assets: summary.assets, hiddenAssets: summary.hiddenAssets || [], assetExclusions: page.designContext?.assetExclusions };
   // Resource handles are lazy: the guide needs exact fill URLs, but the
   // includeImage=false branch above never downloads or exports them.
   }, { figma: { images: "selected", nodeContent: true } }) });

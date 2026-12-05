@@ -207,6 +207,8 @@ Figma 将 CANVAS/SECTION/GROUP 保留为分组，列出各分组下首层 FRAME/
 
 Figma 插件通道的 `design_read_page` 和 `design_list_assets` 明确区分当前素材与隐藏备用内容，完整图层保留在 `designContext.selectedNode`（大节点为 `fullNodeFile`）：
 
+独立素材清单不把布尔图标的内部构造路径或 `isMask: true` 遮罩定义冒充单独可见的 SVG。`designContext.assetExclusions` 分别记录 `boolean-operand` / `mask-definition`、节点 ID 和归属 ID；完整路径、填充、遮罩类型和图层顺序仍在原始 JSON。图片填充字节继续按自身资源提取，合成背景可按该背景节点自身的官方导出获取，不修改可见性、不用其他节点代替。
+
 | 字段 | 含义 |
 | --- | --- |
 | `assets` | 当前页面启用的素材；`usage: "current-page"` |

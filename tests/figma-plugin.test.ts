@@ -128,6 +128,20 @@ describe("Figma plugin read/export bridge (simulated Plugin API, real local sock
     expect((page.designContext!.selectedNode as any).children[1].children[0].id).toBe(operand.id);
   });
 
+  it("retains a mask definition and its raw fill without advertising a standalone SVG export", async () => {
+    const f = await fixture();
+    const mask = f.nodes.get("1:4"); mask.isMask = true; mask.maskType = "ALPHA";
+    mask.vectorPaths = [{ windingRule: "NONZERO", data: "M0 0H10V10H0Z" }];
+    mask.fills = [{ type: "IMAGE", imageHash: "a".repeat(40) }];
+    const page = await f.manager.openPage(url);
+    expect(page.performanceUrls.some(asset => asset.includes(".svg?") && parseBridgeAsset(asset).nodeId === mask.id)).toBe(false);
+    expect(page.performanceUrls.some(asset => asset.includes(".image?") && parseBridgeAsset(asset).nodeId === mask.id)).toBe(true);
+    expect(page.designContext?.assetExclusions).toContainEqual({nodeId: mask.id, ownerNodeId: "1:2", reason: "mask-definition"});
+    const raw = (page.designContext!.selectedNode as any).children.find((child: any) => child.id === mask.id);
+    expect(raw.isMask).toBe(true); expect(raw.vectorPaths).toEqual(mask.vectorPaths);
+    expect(mask.visible).toBe(true);
+  });
+
   it("separates current assets from hidden reserves with exact self/ancestor reasons without removing original layers", async () => {
     const f = await fixture();
     const vector = f.nodes.get("1:4"); vector.visible = false;

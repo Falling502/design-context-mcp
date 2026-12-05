@@ -77,6 +77,7 @@ export async function preparePagePackage(input: {
     assetMetadata: currentAssets,
     assetIdentity: assets.map(asset => ({ nodeId: asset.nodeId, sourceUrl: asset.sourceUrl, sha256: asset.sha256, bytes: asset.bytes, mimeType: asset.mimeType })),
     hiddenAssets: reference.hiddenAssets,
+    assetExclusions: reference.assetExclusions,
     layerVisibility: reference.layerVisibility,
     targetRules: targetRules[target],
     guide,
@@ -121,8 +122,8 @@ export async function loadPagePackage(path: string, config: AppConfig): Promise<
   if (manifest.schemaVersion !== 1 || !["web", "wechat-miniprogram", "uniapp"].includes(manifest.target) || !Array.isArray(manifest.assets) || !Array.isArray(manifest.assetIdentity) || !Array.isArray(manifest.assetMetadata)) {
     throw new McpError("VISUAL_INVALID", "页面资料包结构不受支持。", "使用当前 design_prepare_page 生成资料包。");
   }
-  const { schemaVersion, target, source, original, nodeSha256, assetMetadata, assetIdentity, hiddenAssets, layerVisibility, targetRules, guide, thresholds } = manifest;
-  const id = sha(canonical({ schemaVersion, target, source, original, nodeSha256, assetMetadata, assetIdentity, hiddenAssets, layerVisibility, targetRules, guide, thresholds }));
+  const { schemaVersion, target, source, original, nodeSha256, assetMetadata, assetIdentity, hiddenAssets, assetExclusions, layerVisibility, targetRules, guide, thresholds } = manifest;
+  const id = sha(canonical({ schemaVersion, target, source, original, nodeSha256, assetMetadata, assetIdentity, hiddenAssets, assetExclusions, layerVisibility, targetRules, guide, thresholds }));
   if (id !== manifest.packageId) throw new McpError("VISUAL_INVALID", "页面资料包合同发生变化。", "重新准备并让各模型使用同一 packageId，不混用手工修改的数据。");
   const body = await read(manifest.originalPath);
   if (sha(body) !== original.sha256 || body.length !== original.bytes || !imageMatchesMime(body, original.mimeType)) throw new McpError("VISUAL_INVALID", "资料包原图与记录的校验值不一致。", "重新准备页面，禁止使用替换后的图片。");
@@ -144,5 +145,5 @@ export async function loadPagePackage(path: string, config: AppConfig): Promise<
     if (bytes.length !== expected.bytes || sha(bytes) !== expected.sha256) throw new McpError("VISUAL_INVALID", "资料包素材文件丢失或已改变。", "重新准备完整资料包。");
     localAssets.push({ sourceUrl: asset.url, path: file, sha256: expected.sha256, bytes: expected.bytes, mimeType: expected.mimeType });
   }
-  return { provider: source.provider, pageUrl: source.pageUrl, pageId: source.pageId, sourceUrl: source.sourceUrl, body, mimeType: original.mimeType, node, layerVisibility, assets: assetMetadata, hiddenAssets, localAssets, packageIdentity: { packageId: manifest.packageId, manifestPath: path, target } };
+  return { provider: source.provider, pageUrl: source.pageUrl, pageId: source.pageId, sourceUrl: source.sourceUrl, body, mimeType: original.mimeType, node, layerVisibility, assets: assetMetadata, hiddenAssets, assetExclusions, localAssets, packageIdentity: { packageId: manifest.packageId, manifestPath: path, target } };
 }

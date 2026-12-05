@@ -61,7 +61,7 @@ export function createFigmaPluginProvider(config: AppConfig, bridge: FigmaBridge
         addAsset(imageUrl, "image/png", visibility, "page-image");
       }
       const assetExclusions: NonNullable<NonNullable<LoadedPage["designContext"]>["assetExclusions"]> = [];
-      const addNodeAssets = (node: any, booleanOwner?: string) => {
+      const addNodeAssets = (node: any, booleanOwner?: string, parentId?: string) => {
         if (mode === "none") return;
         const visibility = layerVisibility.get(node.id)!;
         for (const fill of Array.isArray(node.fills) ? node.fills : []) if (fill.type === "IMAGE" && typeof fill.imageHash === "string") {
@@ -69,14 +69,15 @@ export function createFigmaPluginProvider(config: AppConfig, bridge: FigmaBridge
           addAsset(asset, "image/*", visibility, "image-fill", fill.visible === false);
         }
         if (["VECTOR", "BOOLEAN_OPERATION", "ELLIPSE", "STAR", "POLYGON", "LINE"].includes(node.type) || (Array.isArray(node.exportSettings) && node.exportSettings.some((setting: any) => setting.format === "SVG"))) {
-          if (booleanOwner) assetExclusions.push({ nodeId: node.id, ownerNodeId: booleanOwner, reason: "boolean-operand" });
+          if (node.isMask === true) assetExclusions.push({ nodeId: node.id, ownerNodeId: parentId || node.id, reason: "mask-definition" });
+          else if (booleanOwner) assetExclusions.push({ nodeId: node.id, ownerNodeId: booleanOwner, reason: "boolean-operand" });
           else { const asset = makeAsset(node.id, "SVG"); addAsset(asset, "image/svg+xml", visibility, "vector-export"); }
         }
         // Boolean operands remain in full node JSON and retain original
         // image fills. The Boolean icon has its own exact official SVG;
         // its construction paths are not independent rendered resources.
         const owner = booleanOwner || (node.type === "BOOLEAN_OPERATION" ? node.id : undefined);
-        for (const child of Array.isArray(node.children) ? node.children : []) addNodeAssets(child, owner);
+        for (const child of Array.isArray(node.children) ? node.children : []) addNodeAssets(child, owner, node.id);
       };
       if (selected) addNodeAssets(selected);
       const finalSidebar = extractFigmaSidebar({ page });

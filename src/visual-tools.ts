@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { AppConfig } from "./config.js";
 import type { AssetSummary, LayerVisibility } from "./types.js";
-import type { BrowserManager } from "./browser.js";
+import type { BrowserManager, LoadedPage } from "./browser.js";
 import type { DesignProviderId } from "./providers/types.js";
 import { errorToJson, McpError } from "./errors.js";
 import { createImplementationBrowser } from "./implementation-browser.js";
@@ -15,7 +15,7 @@ import { downloadAsset } from "./downloads.js";
 import { judgeVisualPair } from "./visual-judge.js";
 import { preparePagePackage, loadPagePackage } from "./page-package.js";
 
-export interface VisualReference { provider?: DesignProviderId; body: Buffer; mimeType: string; sourceUrl: string; pageUrl: string; pageId: string; node?: any; layerVisibility?: LayerVisibility[]; assets: AssetSummary[]; hiddenAssets: AssetSummary[]; localAssets?: Array<{sourceUrl: string; path: string; sha256: string; bytes: number; mimeType?: string}>; packageIdentity?: {packageId: string; manifestPath: string; target: string} }
+export interface VisualReference { assetExclusions?: NonNullable<LoadedPage["designContext"]>["assetExclusions"]; provider?: DesignProviderId; body: Buffer; mimeType: string; sourceUrl: string; pageUrl: string; pageId: string; node?: any; layerVisibility?: LayerVisibility[]; assets: AssetSummary[]; hiddenAssets: AssetSummary[]; localAssets?: Array<{sourceUrl: string; path: string; sha256: string; bytes: number; mimeType?: string}>; packageIdentity?: {packageId: string; manifestPath: string; target: string} }
 export interface VisualDependencies { config: AppConfig; manager: BrowserManager; loadReference: (url: string, pageId?: string, includeImage?: boolean) => Promise<VisualReference> }
 const text = (value: unknown) => ({ type: "text" as const, text: JSON.stringify(value, null, 2) });
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
