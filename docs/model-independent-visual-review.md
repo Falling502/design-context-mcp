@@ -10,6 +10,33 @@
 
 ## 统一输入和评审合同
 
+新增 `design_prepare_page`：
+
+```json
+{
+  "url": "<准确页面链接>",
+  "pageId": "<平台返回的页面 ID；Figma 与链接 node-id 一致>",
+  "target": "wechat-miniprogram"
+}
+```
+
+`target` 可选 `web`、`wechat-miniprogram`、`uniapp`。资料包一次读取所选原图、全部原始节点和已发现的当前素材，所有当前素材实际下载成功后才发布。原图、完整节点和每项资源记录 SHA-256，隐藏备用内容及原因保留。小程序包明确 WXML/WXSS、px/rpx 换算依据和原生限制，网页包使用语义元素与 Flex/Grid；不会把设计坐标逐层转换成定位。
+
+工具返回 `packageId`、绝对 `manifestPath`、`instructionsPath`、`originalPath`、`nodePath`。同一平台页面、目标平台、图层和素材内容不变时 packageId 一致；切换目标平台或资源版本后 ID 改变。大原图只给完整本地文件路径，不为塞入消息而缩图。
+
+各生成模型先读取同一份 `implementation-contract.md` 和 `page-package.json`，再查看同一原图。对比时直接传 `pagePackagePath`，从已校验的资料包读图层和素材，不会因为下一次平台请求变了而混用版本。比较器核对全部本地文件与合同散列，文件被替换、节点内容变动或素材丢失都会停止；旧的私有资料包不作为新的平台实时提取证据。缺少结构化样式的平台保留未知项，仍需蓝湖元素标注或显式映射，资料包不会虚构其字体和布局。
+
+```json
+{
+  "pagePackagePath": "<design_prepare_page 返回的绝对 manifestPath>",
+  "implementationUrl": "http://localhost:5173",
+  "viewport": { "width": 375, "height": 811 },
+  "useVisionJudge": true
+}
+```
+
+`designUrl`、`referencePath` 和 `pagePackagePath` 三者选一个。报告中的 `pagePackage.packageId`、原图/实现图 SHA、平台和页面 ID 帮助核对不同生成模型是否实际比较了同一份设计。仅用页面截图的场景仍不宣称检查了小程序字体文件与原生样式。
+
 各平台使用 `design_*` 提供页面 ID、平台页面自身原图、页面资源和结构化上下文；不能用浏览器截图或项目封面充当设计原图。统一比较的两张图片是：
 
 1. 设计平台对应该页面或节点的原图/官方导出图，保留输入字节并记录 SHA-256；
@@ -34,6 +61,10 @@ LANHU_VISUAL_JUDGE_TIMEOUT_MS=180000
 保存到项目 `.env` 并重新加载 MCP。LLaVA 7B 是当前机器已安装的可视图模型；Qwen3 8B 用于文本/工具调用，不支持视觉；Nomic Embed Text 是嵌入模型，不能评页面。本机模型列表不包含 Vision-Jev。Vision-Jev 调研显示它偏视觉代理/决策评分，不能把它的通用分数直接当作像素还原率。
 
 本机 LLaVA 7B 的真实测试没有达到可靠评审标准：它能看到卡片背景存在差异，但会把左右内容说反，或只返回“字体/颜色不同”而不给具体差异。Ollama JSON Schema 能限制返回结构，不能修正模型的视觉理解错误。MCP 会拒绝没有具体可见内容的笼统 findings，并将本次模型判断置为 `invalid-response`；它只能提供待核对线索，不能作 95% 门槛裁判。本功能保留这项限制，不把一次模型调用包装成准确验收。
+
+本次另从 Ollama 官方库安装了 Apache-2.0 的 `qwen2.5vl:3b`（约 3.2 GB），保留原有模型。首轮真实 stdio 已识别原图有装饰而实现缺失，但颜色和间距描述仍存在不准确，未据此把它认证为准确的生产视觉裁判。可将 `LANHU_VISUAL_JUDGE_MODEL` 改为此模型继续复核；API 形式和验收规则相同。
+
+校准时把同一张原图作为两侧输入，Qwen2.5-VL 3B 仍曾编造背景色和阴影差异，记录在 `.lanhu/acceptance/local-visual-judge-2026-12-05T04-55-01-056Z/report.json`。现比较器对输入字节完全相同的图像返回 `visualJudge.status: not-needed`，明确跳过模型，并保留“只证明输入相同，不证明实际实现”的说明。这是确定性保护，并非模型已通过校准。
 
 当前 `.env.example` 配置仅供验证连接和报告流程。用于生产视觉评审前，应配置经过基准测试的视觉模型接口；OpenAI 兼容模式可通过 `LANHU_VISUAL_JUDGE_API_STYLE=openai-compatible` 接入。原图发送到配置地址前需确认服务由谁托管、是否会留存图片。
 
@@ -72,6 +103,18 @@ node scripts/verify-local-visual-judge.mjs
 
 该命令使用本机合成页面，通过真实生产 stdio MCP 和本机 Ollama 验证标注并排图能交给视觉模型并返回结构化结果，保留 JSON/日志。它只验收接口连通性，不证明模型判断准确；本机 LLaVA 的方向反转和臆造结果已作为失败边界记录。它不打开蓝湖/Figma/摹客，不访问远程服务，不用合成页面声称真实 UI 还原达标。
 
-2026-12-05 本机 Windows x64、Ollama 0.40.21、`llava:7b` 真实生产 stdio 结果：176 项回归通过，3 项外部 live 测试按默认配置跳过；构建成功，`git diff --check` 通过。端到端本机评审器传输成功，OpenCV 对故障页面判为 80.17% 并失败，但 LLaVA 只返回泛化/重复 findings，已由质量门识别为 `invalid-response`，报告整体仍为 `failed`。产物 `.lanhu/acceptance/local-visual-judge-2026-12-05T04-34-30-195Z/report.json`。验证详情及运行命令见 `.lanhu/acceptance/visual-judge-2026-12-05/`。
+2026-12-05 本机 Windows x64、Ollama 0.40.21、`llava:7b` 真实生产 stdio 结果：端到端本机评审器传输成功，OpenCV 对故障页面判为 80.17% 并失败，但 LLaVA 只返回泛化/重复 findings，已由质量门识别为 `invalid-response`，报告整体仍为 `failed`。产物 `.lanhu/acceptance/local-visual-judge-2026-12-05T04-34-30-195Z/report.json`。Qwen2.5-VL 初轮报告 `.lanhu/acceptance/local-visual-judge-2026-12-05T04-49-17-993Z/report.json`，`completed` 仅指结构化调用完成，语义判断仍须核对。验证详情及运行命令见 `.lanhu/acceptance/visual-judge-2026-12-05/`。
 
 因此当前证据只证明跨平台统一报告字段、可配置调用视觉服务、并且低质量评审不会伪装通过；**本机 `llava:7b` 的视觉判断不达标，不能把它作为生产验收模型**。下一步应选择另一个视觉模型或 OpenAI 兼容视觉服务，用固定基准页核验方向、背景、文字和裁切判断后，才可将它设为团队固定评审器。本地 LLaVA 可保持关闭。`accepted` 只代表真实 stdio/Ollama 请求成功且确定性比较仍正确报错；不代表模型判断准确。
+
+## 最终交付范围
+
+分支 `feature/cross-model-visual-judge`，继承尚未合并的卡片原图增强，未更新本地 master 或远程 main。视觉服务默认关闭，未修改 `.env`、凭据或用户日常 MCP 配置。
+
+已通过：182 项测试、构建、`git diff --check`；资料包原图字节、完整隐藏图层、目标规则、重复准备时 packageId 稳定；原图/节点/素材替换后拒绝比较；任一当前素材下载失败不发布部分包；注册 MCP 工具准备并读取同一资料包；真实本机浏览器、生产 stdio 与 Ollama 连接，模型意见不覆盖确定性失败。
+
+最终 Qwen2.5-VL stdio 证据 `.lanhu/acceptance/local-visual-judge-2026-12-05T05-00-00-923Z/report.json`：故障图 OpenCV 80.17% 并失败，视觉模型返回背景/装饰差异建议，其中背景颜色描述不准确；相同输入比较为 100%，模型 `not-needed`，无伪造 findings。报告记录固定 promptVersion、配置模型、服务返回模型以及评审图/原图/实现图的 SHA-256。构建标识 `0d410488-9b33-452d-9b7c-9dc48f7b4071`。
+
+状态 B：本地代码、协议、浏览器与模型接口通过；本机 LLaVA/Qwen 3B 的语义准确性没有达标。未验证：重新登录蓝湖/Figma/摹客的当前实时素材、不同生成模型的真实业务页 A/B、所有小程序原生字体和真机结果；不将测试夹具当作平台验收或 95% 还原证据。
+
+按已有“新分支验证后询问是否合并”的约定保留分支，未合并、未推送。回滚可继续使用原 master；如之后合并，可关闭 `LANHU_VISUAL_JUDGE_ENABLED` 或撤回本分支功能提交并重新构建，保留原素材、流程与资料包。模型若需更换，接入协议已提供 OpenAI 兼容及 Ollama 两种选择；必须先校准，不把换模型直接写成验收通过。

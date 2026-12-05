@@ -45,9 +45,12 @@ try {
   result = JSON.parse(response.content.find(item => item.type === "text").text);
   const judgeResponded = ["completed", "invalid-response"].includes(result.visualJudge?.status);
   const accepted = judgeResponded && result.visualJudge?.model && result.visualPassed === false;
-  const report = { accepted, scope: "plumbing-only; model correctness is not certified", source: "local-synthetic-design-and-browser-ui; no external images", modelRequested: model, apiStyle, baseUrl, responseIsError: Boolean(response.isError), result };
+  const identicalResponse = await client.callTool({ name: "design_compare_implementation", arguments: { referencePath, implementationPath: referencePath, useVisionJudge: true } }, undefined, { timeout: timeoutMs + 30_000 });
+  const identical = JSON.parse(identicalResponse.content.find(item => item.type === "text").text);
+  const calibration = { identicalImages: {judgeStatus: identical.visualJudge?.status, findings: identical.visualJudge?.findings, similarity: identical.metrics?.similarity}, note: "两个样例只用于暴露模型误判，不证明对真实项目的准确率。" };
+  const report = { accepted, scope: "plumbing-only; model correctness is not certified", source: "local-synthetic-design-and-browser-ui; no external images", modelRequested: model, apiStyle, baseUrl, responseIsError: Boolean(response.isError), result, calibration, identical };
   const reportPath = join(folder, "report.json"); await writeFile(reportPath, JSON.stringify(report, null, 2));
-  console.log(JSON.stringify({ accepted, scope: "plumbing-only; model correctness is not certified", status: result.status, judgeStatus: result.visualJudge?.status, model: result.visualJudge?.model, summary: result.visualJudge?.summary, findings: result.visualJudge?.findings, visualSimilarity: result.metrics?.similarity, reportPath }, null, 2));
+  console.log(JSON.stringify({ accepted, scope: "plumbing-only; model correctness is not certified", status: result.status, judgeStatus: result.visualJudge?.status, model: result.visualJudge?.model, summary: result.visualJudge?.summary, findings: result.visualJudge?.findings, visualSimilarity: result.metrics?.similarity, calibration, reportPath }, null, 2));
   if (!accepted) process.exitCode = 1;
 } catch (error) {
   const report = { accepted: false, scope: "plumbing-only; model correctness is not certified", modelRequested: model, apiStyle, baseUrl, error: error instanceof Error ? error.message : String(error), stderr };

@@ -173,6 +173,8 @@ LANHU_AI_TIMEOUT_MS=30000
 
 不同生成模型可以继续编写页面，但视觉验收使用蓝湖、Figma 或 Mockplus 的同一页面原图和来源 ID、实现视口、OpenCV/字体/资源规则；还可配置单独的固定视觉评审模型，比较原图和实现截图并补充可见差异。评审结果不能覆盖像素、字体、原图来源或下载失败。此功能默认关闭；本机 Ollama 示例和边界见[跨模型视觉评审](docs/model-independent-visual-review.md)。它统一检查与修复反馈，不保证不同代码模型写出相同代码。
 
+`design_prepare_page({url, pageId?, target})` 把同一页原图、完整图层和全部已发现当前素材下载为页面资料包。目标可选 `web`、`wechat-miniprogram`、`uniapp`，返回带 SHA-256 的 `packageId`、本地文件与实现合同；任何素材失败不发布部分成功包。不同模型先读取同一包，再用 `design_compare_implementation({pagePackagePath, implementationUrl或implementationPath})` 比较。工具重验包内原图、节点和全部素材的散列，保留未知样式与隐藏内容；资料包快照不会冒充新的平台实时验收。像素和视觉判断仍可用于小程序截图，但原生 WXML/WXSS/字体检查保持未验证。
+
 速度优化建立在可追溯的原图校验之上：同一个 MCP 进程内，相同缩略图 URL 的进行中请求只会发起一次；一批页面最多同时下载 4 张，返回顺序仍与左侧顺序一致。校验失败的响应不会进入缓存，也不会用旧图、截图、封面或其他节点图片补齐，因此失败时仍会明确中止并保留原流程文件。
 
 还原布局时，优先调用带 `node-id` 的 Figma URL 或平台元素检查工具。Figma 文件结构先读取 Canvas 和直接顶层画板，指定节点再按需读取完整节点树，其中包含节点位置、尺寸、填充、描边、圆角、字体样式和子节点数据；内部组件不会自动冒充页面。蓝湖可用 `lanhu_list_elements` 和 `lanhu_inspect_element` 读取右侧真实标注值，缺失字段会标记为未知，不推测默认间距或字体。

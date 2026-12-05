@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import sharp from "sharp";
 import { loadConfig } from "../src/config.js";
 import { judgeVisualPair } from "../src/visual-judge.js";
 
-const reference = Buffer.from("original-image-bytes");
-const implementation = Buffer.from("implementation-image-bytes");
+const reference = await sharp({create:{width:24,height:16,channels:4,background:"#f00"}}).png().toBuffer();
+const implementation = await sharp({create:{width:24,height:16,channels:4,background:"#00f"}}).png().toBuffer();
 const config = () => loadConfig({
   LANHU_PROJECT_ROOT: "D:/visual-judge-test",
   LANHU_VISUAL_JUDGE_BASE_URL: "http://127.0.0.1:11434/v1",
@@ -16,6 +17,14 @@ describe("independent visual judge", () => {
     const result = await judgeVisualPair({ enabled: false, config: config(), reference: { bytes: reference, mimeType: "image/png" }, implementation: { bytes: implementation, mimeType: "image/png" }, fetchImpl: fetchImpl as any });
     expect(result.status).toBe("disabled");
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("does not ask a model to invent differences for byte-identical input files", async () => {
+    const fetchImpl = vi.fn();
+    const result = await judgeVisualPair({ enabled: true, config: config(), reference: {bytes: reference, mimeType: "image/png"}, implementation: {bytes: reference, mimeType: "image/png"}, fetchImpl: fetchImpl as any });
+    expect(result.status).toBe("not-needed");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(result.summary).toContain("只证明输入相同");
   });
 
   it("sends both original byte streams to one fixed vision model and parses structured findings", async () => {
