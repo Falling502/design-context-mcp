@@ -9,7 +9,9 @@ import { inspectImage, MAX_VISUAL_PIXELS } from "./visual-image.js";
 export interface BrowserElement {
   selector: string; nodeId?: string; designRole?: string; positionReason?: string; tag: string; text: string; depth: number; childCount: number;
   rect: { x: number; y: number; width: number; height: number };
-  style: Record<string, string>; actualFonts?: Array<{ familyName: string; isCustomFont: boolean; glyphCount: number }>;
+  renderedText?: string;
+  textLayout?: { lines: Array<{ text: string; x: number; y: number; width: number; height: number }>; truncated: boolean; coordinateSpace: "capture" };
+  style: Record<string, string>; actualFonts?: Array<{ familyName: string; postScriptName?: string; isCustomFont: boolean; glyphCount: number }>;
   cssSources?: Array<{ selector: string; url?: string; line?: number; designComment?: string }>;
 }
 export interface ImplementationResource {
@@ -103,7 +105,7 @@ export function createImplementationBrowser(config: AppConfig) {
             }
             return selectors;
           };
-          let visible = 0;
+          let visible = 0, remainingLayoutCharacters = 8192;
           for (const element of all) {
             const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
             if (!rect.width || !rect.height || style.display === "none" || style.visibility === "hidden") continue;
@@ -112,9 +114,41 @@ export function createImplementationBrowser(config: AppConfig) {
             const selector = cssPath(element);
             let depth = 0, parent = element.parentElement; while (parent && parent !== root) { depth++; parent = parent.parentElement; }
             const text = [...element.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").replace(/\s+/g, " ").trim();
+            const mapped = element.hasAttribute("data-design-node-id") || Boolean(selectors?.some(selector => element.matches(selector)));
+            const renderedText = mapped && element instanceof HTMLElement ? element.innerText : undefined;
+            let textLayout: BrowserElement["textLayout"];
+            if (mapped && renderedText?.trim() && !element.querySelector("[data-design-node-id]")) {
+              const lines: NonNullable<BrowserElement["textLayout"]>["lines"] = [];
+              const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+              const range = document.createRange();
+              let node: Node | null, characters = 0, truncated = false;
+              while ((node = walker.nextNode())) {
+                const parent = node.parentElement;
+                if (parent && ["hidden", "collapse"].includes(getComputedStyle(parent).visibility)) continue;
+                const value = node.textContent || "";
+                let offset = 0;
+                for (const character of value) {
+                  if (++characters > 2048 || --remainingLayoutCharacters < 0) { truncated = true; break; }
+                  range.setStart(node, offset); range.setEnd(node, offset + character.length); offset += character.length;
+                  const box = range.getBoundingClientRect();
+                  if (!box.width || !box.height) continue;
+                  const x = box.x - origin.x, y = box.y - origin.y;
+                  // Combine adjacent inline fragments on the same physical line.
+                  // Keep subpixel coordinates; never infer a design baseline.
+                  const line = lines.find(line => Math.min(line.y + line.height, y + box.height) - Math.max(line.y, y) > Math.min(line.height, box.height) / 2);
+                  if (line) {
+                    const right = Math.max(line.x + line.width, x + box.width);
+                    const bottom = Math.max(line.y + line.height, y + box.height);
+                    line.x = Math.min(line.x, x); line.y = Math.min(line.y, y); line.width = right - line.x; line.height = bottom - line.y; line.text += character;
+                  } else lines.push({ text: character, x, y, width: box.width, height: box.height });
+                }
+                if (truncated) break;
+              }
+              textLayout = { lines, truncated, coordinateSpace: "capture" };
+            }
             const selected: Record<string, string> = {};
-            for (const key of ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "backgroundColor", "backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "position", "display", "flexDirection", "gap", "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "margin", "zIndex", "opacity", "borderRadius"]) selected[key] = (style as any)[key];
-            elements.push({ selector, nodeId: element.getAttribute("data-design-node-id") || undefined, designRole: element.getAttribute("data-design-role") || undefined, positionReason: element.getAttribute("data-position-reason") || undefined, tag: element.tagName.toLowerCase(), text, depth, childCount: element.children.length, rect: { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }, style: selected });
+            for (const key of ["fontFamily", "fontSize", "fontWeight", "fontSynthesis", "lineHeight", "letterSpacing", "textAlign", "textIndent", "textRendering", "direction", "color", "backgroundColor", "backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "position", "display", "flexDirection", "gap", "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "margin", "zIndex", "opacity", "borderRadius"]) selected[key] = (style as any)[key];
+            elements.push({ selector, nodeId: element.getAttribute("data-design-node-id") || undefined, designRole: element.getAttribute("data-design-role") || undefined, positionReason: element.getAttribute("data-position-reason") || undefined, tag: element.tagName.toLowerCase(), text, ...(renderedText !== undefined ? { renderedText } : {}), ...(textLayout ? { textLayout } : {}), depth, childCount: element.children.length, rect: { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }, style: selected });
             if (element instanceof HTMLImageElement) {
               if (!element.naturalWidth) brokenImages.push({ selector, url: element.currentSrc || element.src });
               if (element.currentSrc || element.src) resources.push({ url: element.currentSrc || element.src, kind: "image", selector, backgroundOwners: backgroundOwners(element) });
@@ -127,9 +161,10 @@ export function createImplementationBrowser(config: AppConfig) {
               }
             }
           }
-          return { elements, resources, brokenImages, visibleElements: visible, truncated: visible > 2000, fontFaceStatus: document.fonts.status };
+          const fontFaces = [...document.fonts].map(font => ({ family: font.family, weight: font.weight, style: font.style, status: font.status }));
+          return { elements, resources, brokenImages, visibleElements: visible, truncated: visible > 2000, fontFaceStatus: document.fonts.status, fontFaces };
         }, { selector: input.selector, selectors: input.selectors });
-        const fontDiagnostics: string[] = [];
+        const fontDiagnostics: string[] = snapshot.fontFaces.filter(font => font.status === "error").map(font => `FONT_DECODE_FAILED: ${font.family} / ${font.weight}；浏览器拒绝加载该字体，不能把 document.fonts.status=loaded 当作成功。`);
         const cdp = await ctx.newCDPSession(active);
         try {
           const sheets = new Map<string, string>(), texts = new Map<string, string>();
@@ -142,7 +177,7 @@ export function createImplementationBrowser(config: AppConfig) {
             try {
               const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: documentNode.root.nodeId, selector: element.selector });
               if (!nodeId) throw new Error("元素已变化");
-              if (element.text) element.actualFonts = (await cdp.send("CSS.getPlatformFontsForNode", { nodeId })).fonts;
+              if (element.text || element.renderedText) element.actualFonts = (await cdp.send("CSS.getPlatformFontsForNode", { nodeId })).fonts;
               const rules = await cdp.send("CSS.getMatchedStylesForNode", { nodeId });
               element.cssSources = (rules.matchedCSSRules || []).filter(({ rule }) => rule.origin === "regular").map(({ rule }) => ({ selector: rule.selectorList.text, url: (rule.styleSheetId ? sheets.get(rule.styleSheetId) : undefined) || active.url(), line: rule.style.range ? rule.style.range.startLine + 1 : undefined })).slice(-12);
               if (element.nodeId) for (const { rule } of rules.matchedCSSRules || []) if (rule.styleSheetId && rule.style.range) {

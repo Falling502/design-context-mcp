@@ -71,3 +71,15 @@ RED/GREEN 日志及运行制品写入 `.lanhu/acceptance/visual-fidelity-*`，�
 主目录全套回归首轮因高并发使既有插件 UI 用例超过默认 5 秒（199 项通过、1 超时），未计通过；保持原有测试不改，执行 `npx vitest run --maxWorkers=2 --minWorkers=1` 后 200 项通过、3 项外部 live 跳过。最终日志为主目录 `.lanhu/acceptance/visual-fidelity-master-final-tests.log`。
 
 主目录生产 stdio 运行 `node scripts/verify-visual-fidelity.mjs` 再次通过，证据 `.lanhu/acceptance/visual-fidelity-2026-11-27T10-54-11-996Z/report.json`。故障 78.677662%、修正 100%；实际字体与背景 404 被识别，复用一个截图浏览器。故障示例查看器 `.lanhu/visual-reports/b3691945-b79e-4a3a-b858-3e0d2b78f811/index.html`，修正示例 `.lanhu/visual-reports/62af401e-0092-4cb2-b106-35b33c28b8b4/index.html`。主目录可运行产物已更新，常驻启动器在当前请求结束后加载新 worker，不要求重启设计插件。没有推送远程，没有把本机样例称作用户业务页面还原。
+
+## 字体与文字细节诊断
+
+`design_get_implementation_guide` 和页面资料包的 expected 字段保留 `fontStyleName`，把百分比行高、字距按该节点字号换算成像素，并提供 `textAlign`、`textIndent`。AUTO、混合值、未知字号不会补成猜测值。
+
+`design_compare_implementation` 返回 `styleAudit.fontChecks` 和 `styleAudit.textLayouts`：前者包含原平台字重、CSS 字重、Chromium 实际字体族和 PostScript 名；后者包含真实行文本和相对于截图的边界。单节点最多2048字符、整页最多8192字符的逐行测量，超限显式标记。完整可见文字仍独立检查，不会因测量预算截断。
+
+字体文件 HTTP200 或 `document.fonts.status=loaded` 不代表解码成功。浏览器字体 Face 状态为 error 时输出 `FONT_DECODE_FAILED`；字体回退、缺字导致混用其他字体时仍按实际渲染字体报错。
+
+特殊字库可在显式 expectedElements 中提供 `fontFaceAliases`，每项包含 `familyName`、`postScriptName`、`sourceStyle`、`sourceWeight` 和 `sourceSha256`。例如 HYQiHei45S 的原字库 weight200 与 Figma450 不同：只有实际字体族/PostScript、源样式和源字重全部匹配，并且 CSS 禁用合成字重，才会把数值冲突列为 `FONT_WEIGHT_REVIEW`。两侧原值不覆盖，来源映射也保留警告，整体最多为 needs-review；SHA在该接口中只是调用方声明，不代表已独立验证字体二进制或逐字字形。
+
+这类诊断不修改图片、像素阈值和95%门槛，不证明小程序真机、交互和当前未映射节点已完成。

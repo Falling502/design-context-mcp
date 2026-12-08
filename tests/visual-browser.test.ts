@@ -20,7 +20,16 @@ async function fixture() {
   const server = createServer((req, res) => {
     if (req.url === "/icon.svg") { res.writeHead(200, { "Content-Type": "image/svg+xml" }); res.end(svg); return; }
     if (req.url === "/bad.svg") { res.writeHead(200, { "Content-Type": "image/svg+xml" }); res.end("<html>bad mime</html>"); return; }
+    if (req.url === "/bad.woff2") { res.writeHead(200, { "Content-Type": "font/woff2" }); res.end("wOF2truncated-invalid-font"); return; }
     if (req.url?.includes("missing")) { res.writeHead(404); res.end("missing"); return; }
+    if (req.url === "/text-lines") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end('<!doctype html><style>body{margin:0;font:20px/30px Arial}h2{margin:0;font:inherit}small{font-size:14px}</style><h2 id="title" data-design-node-id="1:2"><span>Visual</span> <small>test</small><br><span>Second line</span><span hidden>Hidden reserve</span></h2>'); return;
+    }
+    if (req.url === "/bad-font") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end('<!doctype html><style>@font-face{font-family:BrokenOriginal;src:url(/bad.woff2)}#title{font:20px BrokenOriginal,Arial}</style><h2 id="title" data-design-node-id="1:2">Visual test</h2>'); return;
+    }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     const bad = req.url?.includes("bad");
     const mode = req.url || "";
@@ -124,6 +133,39 @@ describe("real Chromium visual checks", () => {
     expect(bad.resources.filter(r => r.status === "failed")).toHaveLength(2);
     expect(bad.brokenImages.length).toBe(1);
     expect(auditImplementation(bad.elements, [{ nodeId: "1:2", fontFamily: "MissingVisualFont", fontSize: 24 }]).issues.filter(issue => issue.severity === "error").length).toBeGreaterThanOrEqual(2);
+  }, 20000);
+  it("returns rendered text and line geometry for mapped nodes and catches missing text", async () => {
+    const f = await fixture();
+    const captured = await f.browser.capture({ url: f.url, width: 150, height: 320, selectors: ["#title"] });
+    const heading = captured.elements.find(element => element.nodeId === "1:2")!;
+    expect(heading.renderedText).toBe("Visual test");
+    expect(heading.textLayout?.coordinateSpace).toBe("capture");
+    expect(heading.textLayout?.lines.length).toBeGreaterThanOrEqual(1);
+    expect(heading.textLayout?.lines.every(line => line.width > 0 && line.height > 0)).toBe(true);
+    expect(auditImplementation(captured.elements, [{ nodeId: "1:2", text: "Missing content" }]).issues).toContainEqual(expect.objectContaining({ code: "TEXT_MISMATCH", severity: "error" }));
+    expect(auditImplementation(captured.elements, [{ nodeId: "1:2", text: "Visual test" }]).issues.some(issue => issue.code === "TEXT_MISMATCH")).toBe(false);
+    const split = await f.browser.capture({ url: f.url + "/text-lines", width: 300, height: 150 });
+    const title = split.elements.find(element => element.nodeId === "1:2")!;
+    expect(title.textLayout?.lines.map(line => line.text)).toEqual(["Visual test", "Second line"]);
+    expect(title.actualFonts?.some(font => font.glyphCount > 0)).toBe(true);
+    expect(auditImplementation(split.elements, [{ nodeId: "1:2", text: "Visual test\nSecond line" }]).issues.some(issue => issue.code === "TEXT_MISMATCH")).toBe(false);
+    expect(title.textLayout?.truncated).toBe(false);
+    expect(auditImplementation(split.elements, [{ nodeId: "1:2", text: "Visual test Second line" }]).textLayouts[0].lines).toHaveLength(2);
+  }, 20000);
+  it("reports decode failures even when document.fonts says loaded and HTTP200 succeeds", async () => {
+    const f = await fixture();
+    const captured = await f.browser.capture({ url: f.url + "/bad-font", width: 300, height: 150 });
+    expect(captured.fontFaceStatus).toBe("loaded");
+    expect(captured.fontFaces).toContainEqual(expect.objectContaining({ family: "BrokenOriginal", status: "error" }));
+    expect(captured.fontDiagnostics.some(message => message.includes("FONT_DECODE_FAILED"))).toBe(true);
+    expect(auditImplementation(captured.elements, [{ nodeId: "1:2", fontFamily: "BrokenOriginal" }]).passed).toBe(false);
+    const referencePath = join(f.directory, "failed-font-reference.png"); await writeFile(referencePath, captured.screenshot);
+    const server = createMcpServer({ config: f.config, manager: {} as any }); cleanups.push(() => server.close());
+    const response = await (server as any)._registeredTools.design_compare_implementation.handler({ referencePath, implementationUrl: f.url + "/bad-font", viewport: { width: 300, height: 150 } }, {});
+    const report = JSON.parse(response.content[0].text);
+    expect(report.visualPassed).toBe(true);
+    expect(report.status).toBe("failed");
+    expect(report.resourceErrors.some((error: any) => error.code === "FONT_DECODE_FAILED")).toBe(true);
   }, 20000);
   it("returns MCP diff artifacts and rejects ambiguous/missing target inputs", async () => {
     const f = await fixture();

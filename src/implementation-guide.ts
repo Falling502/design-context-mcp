@@ -13,13 +13,14 @@ export const IMPLEMENTATION_RULES = [
   "每个组件一组明确类名，公共色值/间距/字体使用 CSS 变量；避免重复覆盖、深层选择器和无意义包装层。",
   "关键元素写 data-design-node-id；对应 CSS 块写 /* design-node: <id>; role: <用途>; layout: <布局依据> */，便于核对节点和样式。",
   "字体核对实际渲染字体、字重、字号、行高和字距；未提供的值标未知，不用默认值冒充设计值。",
+  "文字百分比字距/行高按该节点字号换算；保留两端对齐、首行缩进和真实文字内容。对照 styleAudit.textLayouts 的逐行内容/边界找换行偏差，不凭页面坐标逐字定位。",
   "每次改动按模块重新截图比较；达到 95% 像素相似度后，仍须通过局部偏差、资源及已映射样式检查。",
   "先规划组件树和业务目录；复用重复模块，避免所有脚本堆入同一文件夹；页面与组件、服务按职责组织。",
   "生成后用 design_audit_code 检查源码、定位用途、模板深度、样式备注和加载配置；具体阈值读取 design_get_code_rules 或页面包内规则。代码结构与视觉分别验收。",
 ];
 export interface ExpectedElement {
   nodeId?: string; selector?: string; text?: string; role?: string;
-  fontFamily?: string; fontStyleName?: string; fontSize?: number; fontWeight?: number; lineHeight?: number; letterSpacing?: number;
+  fontFamily?: string; fontStyleName?: string; fontFaceAliases?: Array<{ familyName: string; postScriptName: string; sourceStyle: string; sourceWeight: number; sourceSha256: string }>; fontSize?: number; fontWeight?: number; lineHeight?: number; letterSpacing?: number; textAlign?: string; textIndent?: number;
   color?: string; backgroundColor?: string; width?: number; height?: number; layoutMode?: string;
   gap?: number; paddingTop?: number; paddingRight?: number; paddingBottom?: number; paddingLeft?: number; borderRadius?: number; opacity?: number;
   backgroundImages?: BackgroundImageLayer[];
@@ -38,11 +39,15 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
       const background = cardBackground(node, visibility, assets);
       const family = typeof style.fontFamily === "string" ? style.fontFamily : typeof node.fontName?.family === "string" ? node.fontName.family : undefined;
       const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
-      const lineHeight = number(style.lineHeightPx) ?? (node.lineHeight?.unit === "PIXELS" ? number(node.lineHeight.value) : undefined);
-      const letterSpacing = number(style.letterSpacing) ?? (node.letterSpacing?.unit === "PIXELS" ? number(node.letterSpacing.value) : undefined);
+      const fontSize = number(style.fontSize);
+      const textMeasure = (value: any) => value?.unit === "PIXELS" ? number(value.value) : value?.unit === "PERCENT" && number(value.value) !== undefined && fontSize !== undefined ? value.value * fontSize / 100 : undefined;
+      const lineHeight = number(style.lineHeightPx) ?? textMeasure(node.lineHeight);
+      const letterSpacing = number(style.letterSpacing) ?? textMeasure(node.letterSpacing);
+      const horizontalAlign = style.textAlignHorizontal ?? node.textAlignHorizontal;
+      const textAlign = ({ LEFT: "left", RIGHT: "right", CENTER: "center", JUSTIFIED: "justify" } as Record<string, string>)[horizontalAlign];
       const expected: ExpectedElement = { nodeId: node.id, text: node.type === "TEXT" ? node.characters : undefined, fontFamily: family,
         ...(typeof node.fontName?.style === "string" ? { fontStyleName: node.fontName.style } : {}),
-        fontSize: number(style.fontSize), fontWeight: number(style.fontWeight), lineHeight, letterSpacing,
+        fontSize, fontWeight: number(style.fontWeight), lineHeight, letterSpacing, ...(node.type === "TEXT" ? { textAlign, textIndent: number(node.paragraphIndent) ?? number(style.paragraphIndent) } : {}),
         ...(fill && (node.type === "TEXT" || backgroundNode) ? { [node.type === "TEXT" ? "color" : "backgroundColor"]: rgb(fill.color) } : {}),
         width: number(node.width) ?? number(node.absoluteBoundingBox?.width), height: number(node.height) ?? number(node.absoluteBoundingBox?.height), layoutMode: node.layoutMode,
         ...(autoLayout ? { gap: number(node.itemSpacing), paddingTop: number(node.paddingTop), paddingRight: number(node.paddingRight), paddingBottom: number(node.paddingBottom), paddingLeft: number(node.paddingLeft) } : {}), borderRadius: backgroundNode ? number(node.cornerRadius) : undefined, opacity: number(node.opacity), ...(background ? { backgroundImages: background.images } : {}) };
@@ -57,9 +62,9 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
 
 export interface StyleIssue { code: string; severity: "error" | "warning"; selector?: string; nodeId?: string; expected?: unknown; actual?: unknown; message: string }
 export function auditImplementation(elements: BrowserElement[], expected: ExpectedElement[], resources: ImplementationResource[] = [], layoutRules: CodeRules["layout"] = DEFAULT_CODE_RULES.layout) {
-  const issues: StyleIssue[] = [], checked: Array<{ nodeId?: string; selector: string; properties: string[] }> = [];
+  const issues: StyleIssue[] = [], checked: Array<{ nodeId?: string; selector: string; properties: string[] }> = [], fontChecks: Array<Record<string, unknown>> = [];
   const family = (v: string) => v.toLowerCase().replace(/["']/g, "").trim();
-  const numeric = ["fontSize", "fontWeight", "lineHeight", "letterSpacing", "width", "height", "gap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderRadius", "opacity"] as const;
+  const numeric = ["fontSize", "fontWeight", "lineHeight", "letterSpacing", "textIndent", "width", "height", "gap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderRadius", "opacity"] as const;
   const color = (value: string) => {
     const compact = value.replace(/\s/g, "").toLowerCase();
     const hex = /^#([0-9a-f]{3,8})$/.exec(compact)?.[1];
@@ -75,24 +80,48 @@ export function auditImplementation(elements: BrowserElement[], expected: Expect
     const matches = elements.filter(element => desired.selector ? element.selector === desired.selector : desired.nodeId ? element.nodeId === desired.nodeId : desired.text ? element.text === desired.text.replace(/\s+/g, " ").trim() : false);
     if (matches.length !== 1) { issues.push({ code: "MAPPING_UNRESOLVED", severity: "error", nodeId: desired.nodeId, selector: desired.selector, message: `元素对应不存在或不唯一（${matches.length}），请提供 data-design-node-id 或唯一 selector。` }); continue; }
     const element = matches[0], properties: string[] = [];
+    const actualFaces = element.actualFonts?.filter(font => font.glyphCount > 0) || [];
+    const aliasStyleIdentity = Boolean(desired.fontStyleName && desired.fontFaceAliases?.length && actualFaces.length && actualFaces.every(font => desired.fontFaceAliases!.some(alias =>
+      /^[0-9a-f]{64}$/i.test(alias.sourceSha256) && alias.sourceStyle === desired.fontStyleName && family(alias.familyName) === family(font.familyName) && family(alias.postScriptName) === family(font.postScriptName || "") && alias.sourceWeight === Number(element.style.fontWeight)
+    )));
+    const exactStyleFamilies = new Set(desired.fontFamily && desired.fontStyleName?.trim() ? ["-", " "].map(separator => family(`${desired.fontFamily}${separator}${desired.fontStyleName!.trim()}`)) : []);
+    // A numeric conflict needs an explicit source mapping and actual rendered
+    // face/weight evidence. The supplied hash is recorded, not authenticated.
+    const exactStyleIdentity = aliasStyleIdentity;
     const mismatch = (key: string, want: unknown, actual: unknown) => issues.push({ code: "STYLE_MISMATCH", severity: "error", nodeId: desired.nodeId, selector: element.selector, expected: { [key]: want }, actual: { [key]: actual }, message: `${key} 与设计值不符` });
+    if (desired.text !== undefined) {
+      properties.push("text");
+      const normalizeText = (value: string) => value.replace(/\s+/g, " ").trim();
+      const actualText = element.renderedText ?? element.text;
+      if (normalizeText(desired.text) !== normalizeText(actualText)) issues.push({ code: "TEXT_MISMATCH", severity: "error", nodeId: desired.nodeId, selector: element.selector, expected: { text: desired.text }, actual: { text: actualText }, message: "对应节点文字内容缺失或不同；保留原文和实际可见文本以便修正。" });
+      if (element.textLayout?.truncated) issues.push({ code: "TEXT_LAYOUT_TRUNCATED", severity: "warning", nodeId: desired.nodeId, selector: element.selector, message: "逐行几何信息达到单节点2048字符或整页8192字符预算；文本内容仍按完整可见原文检查。" });
+    }
+    if (desired.textAlign) {
+      properties.push("textAlign");
+      const physicalAlign = (value: string) => value === "start" ? element.style.direction === "rtl" ? "right" : "left" : value === "end" ? element.style.direction === "rtl" ? "left" : "right" : value;
+      if (physicalAlign(desired.textAlign) !== physicalAlign(element.style.textAlign)) mismatch("textAlign", desired.textAlign, element.style.textAlign);
+    }
     if (desired.fontFamily) {
       properties.push("fontFamily");
       const fonts = element.actualFonts?.filter(font => font.glyphCount > 0).map(font => family(font.familyName));
       if (!fonts?.length) issues.push({ code: "FONT_UNVERIFIED", severity: "error", selector: element.selector, message: "未取得实际字体，不能仅凭 CSS 声明判定字体一致。" });
       else {
-        // Some CJK fonts expose their typographic family in Figma and the
-        // style-specific legacy family through Chromium. Only the exact
-        // platform-provided style can extend the accepted identity.
         const base = family(desired.fontFamily), accepted = new Set([base]);
         if (desired.fontStyleName?.trim()) for (const separator of ["-", " "]) accepted.add(family(`${desired.fontFamily}${separator}${desired.fontStyleName.trim()}`));
-        if (fonts.some(font => !accepted.has(font))) mismatch("actualFontFamily", desired.fontStyleName ? { family: desired.fontFamily, style: desired.fontStyleName } : desired.fontFamily, fonts);
+        const familyIdentityMatches = actualFaces.every(font => accepted.has(family(font.familyName)) || (aliasStyleIdentity && desired.fontFaceAliases!.some(alias => family(alias.familyName) === family(font.familyName))));
+        fontChecks.push({ nodeId: desired.nodeId, selector: element.selector, expected: { family: desired.fontFamily, style: desired.fontStyleName, platformFontWeight: desired.fontWeight, fontFaceAliases: desired.fontFaceAliases || [] }, actual: { cssFontWeight: element.style.fontWeight, fontSynthesis: element.style.fontSynthesis, renderedFaces: actualFaces }, identity: aliasStyleIdentity ? "source-postscript-and-weight" : exactStyleFamilies.size && actualFaces.every(font => exactStyleFamilies.has(family(font.familyName))) ? "style-specific-family" : familyIdentityMatches ? "family-name" : "unverified" });
+        if (!familyIdentityMatches) mismatch("actualFontFamily", desired.fontStyleName ? { family: desired.fontFamily, style: desired.fontStyleName } : desired.fontFamily, fonts);
+        if (aliasStyleIdentity) issues.push({ code: "FONT_FACE_SOURCE_MAPPING", severity: "warning", nodeId: desired.nodeId, selector: element.selector, expected: { family: desired.fontFamily, style: desired.fontStyleName, declaredSource: desired.fontFaceAliases }, actual: actualFaces, message: "实际字体族、PostScript 名和字重与调用方来源映射匹配。来源散列仅记录，未在本工具中验证源字体字形；此项仍待复核。" });
       }
     }
     for (const key of numeric) if (desired[key] !== undefined) {
       properties.push(key); const actual = key === "width" || key === "height" ? element.rect[key] : ["letterSpacing", "gap"].includes(key) && element.style[key] === "normal" ? 0 : parseFloat(element.style[key]);
       const tolerance = key === "opacity" ? 0.01 : key === "fontSize" || key === "letterSpacing" ? 0.25 : 1;
-      if (!Number.isFinite(actual) || Math.abs(actual - desired[key]!) > tolerance) mismatch(key, desired[key], actual);
+      if (!Number.isFinite(actual) || Math.abs(actual - desired[key]!) > tolerance) {
+        if (key === "fontWeight" && Number.isFinite(actual) && exactStyleIdentity && element.style.fontSynthesis === "none") {
+          issues.push({ code: "FONT_WEIGHT_REVIEW", severity: "warning", nodeId: desired.nodeId, selector: element.selector, expected: { platformFontWeight: desired[key], fontStyleName: desired.fontStyleName }, actual: { computedCssFontWeight: actual, renderedFaces: actualFaces }, message: "已匹配设计指定的具体字体样式且禁用合成字重，但数值字重不同；请核对原字库元数据。保留两侧原值，此项待复核，不计为字重已通过。" });
+        } else mismatch(key, desired[key], actual);
+      }
     }
     for (const key of ["color", "backgroundColor"] as const) if (desired[key]) {
       properties.push(key); if (color(desired[key]!) !== color(element.style[key] || "")) mismatch(key, desired[key], element.style[key]);
@@ -134,5 +163,6 @@ export function auditImplementation(elements: BrowserElement[], expected: Expect
     if (parent.tag === "div" && !parent.text && parent.childCount === 1 && child.depth === parent.depth + 1 && ["static", "relative"].includes(parent.style.position) && parent.style.backgroundColor === "rgba(0, 0, 0, 0)" && parent.style.padding === "0px" && ["x", "y", "width", "height"].every(key => Math.abs((parent.rect as any)[key] - (child.rect as any)[key]) < 1)) issues.push({ code: "REDUNDANT_WRAPPER", severity: "warning", selector: parent.selector, message: "单子节点包装层与子节点边界一致且无背景/内边距，检查是否可合并。" });
   }
   if (!expected.length) issues.push({ code: "STYLES_UNVERIFIED", severity: "warning", message: "没有设计元素映射；像素结果不代表字体/布局逐项通过。" });
-  return { checked, issues, mappingCount: expected.length, passed: !issues.some(issue => issue.severity === "error"), coverage: expected.length ? "explicit-mappings" : "unverified", rules: IMPLEMENTATION_RULES };
+  const textLayouts = elements.filter(element => element.textLayout && expected.some(item => item.selector ? item.selector === element.selector : item.nodeId && item.nodeId === element.nodeId)).map(element => ({ nodeId: element.nodeId, selector: element.selector, ...element.textLayout }));
+  return { checked, issues, fontChecks, textLayouts, mappingCount: expected.length, passed: !issues.some(issue => issue.severity === "error"), coverage: expected.length ? "explicit-mappings" : "unverified", rules: IMPLEMENTATION_RULES };
 }
