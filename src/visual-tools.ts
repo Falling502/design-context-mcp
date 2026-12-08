@@ -14,8 +14,11 @@ import { compareImages, DEFAULT_VISUAL_THRESHOLDS, inspectImage } from "./visual
 import { downloadAsset } from "./downloads.js";
 import { judgeVisualPair } from "./visual-judge.js";
 import { preparePagePackage, loadPagePackage } from "./page-package.js";
+import { registerCodeTools } from "./code-rules/tools.js";
+import { auditCode } from "./code-rules/audit.js";
+import { codeRulesPrompt, loadCodeRules, type CodeRules, type CodeTarget } from "./code-rules/config.js";
 
-export interface VisualReference { assetExclusions?: NonNullable<LoadedPage["designContext"]>["assetExclusions"]; provider?: DesignProviderId; body: Buffer; mimeType: string; sourceUrl: string; pageUrl: string; pageId: string; node?: any; layerVisibility?: LayerVisibility[]; assets: AssetSummary[]; hiddenAssets: AssetSummary[]; localAssets?: Array<{sourceUrl: string; path: string; sha256: string; bytes: number; mimeType?: string}>; packageIdentity?: {packageId: string; manifestPath: string; target: string} }
+export interface VisualReference { codeRules?: CodeRules; assetExclusions?: NonNullable<LoadedPage["designContext"]>["assetExclusions"]; provider?: DesignProviderId; body: Buffer; mimeType: string; sourceUrl: string; pageUrl: string; pageId: string; node?: any; layerVisibility?: LayerVisibility[]; assets: AssetSummary[]; hiddenAssets: AssetSummary[]; localAssets?: Array<{sourceUrl: string; path: string; sha256: string; bytes: number; mimeType?: string}>; packageIdentity?: {packageId: string; manifestPath: string; target: string} }
 export interface VisualDependencies { config: AppConfig; manager: BrowserManager; loadReference: (url: string, pageId?: string, includeImage?: boolean) => Promise<VisualReference> }
 const text = (value: unknown) => ({ type: "text" as const, text: JSON.stringify(value, null, 2) });
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -30,6 +33,7 @@ async function localImage(path: string, maxBytes: number) {
   return readFile(path);
 }
 export function registerVisualTools(server: McpServer, deps: VisualDependencies) {
+  registerCodeTools(server, deps.config);
   const capture = createImplementationBrowser(deps.config);
   const safely = (action: () => Promise<any>) => action().catch(error => ({ content: [text(errorToJson(error))], isError: true }));
   const reportFolder = async () => { const path = join(deps.config.projectRoot, ".lanhu/visual-reports", randomUUID()); await mkdir(path, { recursive: true }); return path; };
@@ -37,10 +41,10 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
   server.registerTool("design_prepare_page", {
     title: "准备供不同模型共用的页面资料包",
     description: "一次读取准确页面的原图、完整节点、当前素材并全部下载校验，输出带 SHA-256 的页面资料包和 web/微信小程序/uni-app 实现约定。任何素材失败不发布部分资料包；不同生成模型使用相同 packageId，目标平台未知项保留，不把原始设计层级直接生成布局。",
-    inputSchema: { url: z.string().url(), pageId: z.string().optional(), target: z.enum(["web", "wechat-miniprogram", "uniapp"]).default("web") },
-  }, ({ url, pageId, target }) => safely(async () => {
+    inputSchema: { url: z.string().url(), pageId: z.string().optional(), target: z.enum(["web", "wechat-miniprogram", "uniapp"]).default("web"), sourceProjectPath: z.string().optional().describe("实现项目的绝对路径；读取其中 design-code-rules.json 并快照入包，省略时读取 MCP 项目规则。") },
+  }, ({ url, pageId, target, sourceProjectPath }) => safely(async () => {
     const reference = await deps.loadReference(url, pageId);
-    const prepared = await preparePagePackage({ reference, target, config: deps.config, manager: deps.manager });
+    const prepared = await preparePagePackage({ reference, target, config: deps.config, manager: deps.manager, sourceProjectPath });
     const inlineImage = reference.body.length <= 3 * 1024 * 1024;
     return { content: [text({ ...prepared, inlineImage, note: inlineImage ? "附加同一页面原图内容块。" : "原图超过消息预算，使用 originalPath 打开完整原图；不缩图。" }), ...(inlineImage ? [{ type: "image" as const, mimeType: reference.mimeType, data: reference.body.toString("base64") }] : [])] };
   }));
@@ -48,12 +52,14 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
   server.registerTool("design_get_implementation_guide", {
     title: "读取设计实现与样式规范",
     description: "从原始节点生成设计节点、语义布局建议、准确样式值、CSS 备注模板；不把设计层级照搬成 DOM，不猜缺失字体/间距。",
-    inputSchema: { url: z.string().url(), pageId: z.string().optional() },
-  }, ({ url, pageId }) => safely(async () => {
+    inputSchema: { url: z.string().url(), pageId: z.string().optional(), sourceProjectPath: z.string().optional(), target: z.enum(["web", "wechat-miniprogram", "uniapp"]).default("web") },
+  }, ({ url, pageId, sourceProjectPath, target }) => safely(async () => {
     const reference = await deps.loadReference(url, pageId, false), guide = buildImplementationGuide(reference.node, reference.layerVisibility, reference.assets);
+    const codeRules = await loadCodeRules(sourceProjectPath || deps.config.projectRoot);
+    const result = { ...guide, codeRules, codePrompt: codeRulesPrompt(codeRules.rules, target) };
     const folder = await reportFolder(), path = join(folder, "implementation-guide.json");
-    await writeFile(path, JSON.stringify(guide, null, 2));
-    return { content: [text({ provider: reference.provider, pageId: reference.pageId, sourceUrl: reference.sourceUrl, path, ...guide })] };
+    await writeFile(path, JSON.stringify(result, null, 2));
+    return { content: [text({ provider: reference.provider, pageId: reference.pageId, sourceUrl: reference.sourceUrl, path, ...result })] };
   }));
 
   server.registerTool("design_validate_extraction", {
@@ -89,6 +95,8 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
     inputSchema: {
       designUrl: z.string().url().optional(), pageId: z.string().optional(), referencePath: z.string().optional(), pagePackagePath: z.string().optional().describe("design_prepare_page 返回的绝对 manifestPath，校验原图、节点和全部素材后复用同一资料包。"),
       implementationUrl: z.string().url().optional(), implementationPath: z.string().optional(),
+      sourceProjectPath: z.string().optional().describe("同时静态检查此实现项目；页面包有规则快照时按快照检查，不改变像素分数。"),
+      sourceTarget: z.enum(["web", "wechat-miniprogram", "uniapp"]).optional(),
       selector: z.string().max(500).optional(), fullPage: z.boolean().default(false),
       viewport: z.object({ width: z.number().int().min(32).max(4096), height: z.number().int().min(32).max(8192) }).optional(),
       expectedElements: z.array(expectedSchema).max(200).optional(),
@@ -99,6 +107,9 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
     if ([input.designUrl, input.referencePath, input.pagePackagePath].filter(Boolean).length !== 1 || Boolean(input.implementationUrl) === Boolean(input.implementationPath)) throw new McpError("VISUAL_INVALID", "参考图和实现图各需选择一个来源。", "designUrl/referencePath/pagePackagePath 三选一；implementationUrl/implementationPath 二选一。");
     const started = Date.now(), folder = await reportFolder();
     const reference = input.pagePackagePath ? await loadPagePackage(input.pagePackagePath, deps.config) : input.designUrl ? await deps.loadReference(input.designUrl, input.pageId) : undefined;
+    const packageTarget = reference?.packageIdentity?.target as CodeTarget | undefined;
+    if (input.sourceTarget && packageTarget && input.sourceTarget !== packageTarget) throw new McpError("CODE_RULES_INVALID", "源码检查目标与页面包不一致。", "使用包内 target 或重新准备页面包。");
+    const codeAudit = input.sourceProjectPath ? await auditCode({ projectPath: input.sourceProjectPath, target: packageTarget || input.sourceTarget, rulesSnapshot: reference?.codeRules }) : { status: "not-checked", reason: "未提供 sourceProjectPath；图片对比不证明组件、目录与源码写法正确。" };
     const original = reference?.body || await localImage(input.referencePath!, deps.config.maxDownloadBytes);
     const health = await inspectImage(original), guide = buildImplementationGuide(reference?.node, reference?.layerVisibility, reference?.assets);
     const expected = (input.expectedElements || []).map(item => {
@@ -125,7 +136,7 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
         image.sha256 = downloaded.get(image.sourceUrl);
       } catch (error) { backgroundSourceErrors.push({ nodeId: image.nodeId, sourceUrl: image.sourceUrl, ...errorToJson(error) }); }
     }
-    const styles = auditImplementation(browser?.elements || [], effectiveExpected, browser?.resources);
+    const styles = auditImplementation(browser?.elements || [], effectiveExpected, browser?.resources, reference?.codeRules?.layout || ("ruleSet" in codeAudit ? codeAudit.ruleSet.rules.layout : undefined));
     const resourceErrors = browser ? [...backgroundSourceErrors, ...browser.networkErrors, ...browser.brokenImages, ...browser.resources.filter(resource => resource.status !== "passed"), ...browser.resources.filter(resource => resource.sha256 === sha(original)).map(resource => ({ code: "REFERENCE_IMAGE_USED_IN_IMPLEMENTATION", url: resource.url, message: "实现页直接使用了整张参考原图，不能当作页面已实现。" }))] : [];
     const warnings = [...health.warnings, ...(browser?.fontDiagnostics || []), ...(browser?.truncated ? ["DOM 超过 2000 元素，样式/资源覆盖不完整。"] : []), ...(!browser ? ["输入为实现图片，未检查实际字体、DOM、CSS 与资源链接。"] : [])];
     const mappedIds = new Set([...expected, ...inherited].map(node => node.nodeId).filter(Boolean));
@@ -139,7 +150,7 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
       comparison: comparison.sideBySide,
       changedRegions: comparison.regions,
     });
-    let status = !comparison.passed || !styles.passed || resourceErrors.length ? "failed" : warnings.length || unmappedDesignNodes.length || styles.issues.some(issue => issue.severity === "warning") ? "needs-review" : "passed";
+    let status = !comparison.passed || !styles.passed || resourceErrors.length || codeAudit.status === "failed" ? "failed" : warnings.length || unmappedDesignNodes.length || styles.issues.some(issue => issue.severity === "warning") || (input.sourceProjectPath && codeAudit.status !== "passed") ? "needs-review" : "passed";
     // The language model can add a review requirement, but it cannot override
     // deterministic failures or certify an otherwise unverified implementation.
     if (!["disabled", "not-needed"].includes(visionJudge.status) && (visionJudge.status !== "completed" || visionJudge.findings?.length) && status === "passed") status = "needs-review";
@@ -150,9 +161,9 @@ export function registerVisualTools(server: McpServer, deps: VisualDependencies)
     for (const key of ["heatmap", "overlay", "sideBySide"] as const) await writeFile(files[key], comparison[key]);
     const { screenshot: _screenshot, ...browserAudit } = browser || { screenshot: undefined };
     const { heatmap: _heatmap, overlay: _overlay, sideBySide: _sideBySide, ...visual } = comparison;
-    const report = { schemaVersion: 1, pagePackage: reference?.packageIdentity, status, visualPassed: comparison.passed, scope: "one-page-at-recorded-viewport", elapsedMs: Date.now() - started, ...visual, source: reference ? { origin: reference.packageIdentity ? "recorded-platform-original" : "platform-original", provider: reference.provider, pageId: reference.pageId, pageUrl: reference.pageUrl, sourceUrl: reference.sourceUrl } : { origin: "user-supplied-local-reference", path: input.referencePath, platformIdentityVerified: false }, hashes: { reference: sha(original), implementation: sha(implementation) }, imageHealth: health, styleAudit: { ...styles, unmappedDesignNodes, backgroundSourceChecks }, resourceErrors, warnings, browser: browserAudit, implementationGuide: guide, files, visualJudge: visionJudge, unverified: ["视觉模型的差异描述属于辅助复核，不读取 CSS 或真实字体；样式/资源仍以结构化检查为准。", "未映射的元素样式和交互业务逻辑不计通过；SSIM/像素相似度不是正确率概率。"] };
+    const report = { schemaVersion: 1, pagePackage: reference?.packageIdentity, status, visualPassed: comparison.passed, scope: "one-page-at-recorded-viewport", elapsedMs: Date.now() - started, ...visual, source: reference ? { origin: reference.packageIdentity ? "recorded-platform-original" : "platform-original", provider: reference.provider, pageId: reference.pageId, pageUrl: reference.pageUrl, sourceUrl: reference.sourceUrl } : { origin: "user-supplied-local-reference", path: input.referencePath, platformIdentityVerified: false }, hashes: { reference: sha(original), implementation: sha(implementation) }, imageHealth: health, codeAudit, styleAudit: { ...styles, unmappedDesignNodes, backgroundSourceChecks }, resourceErrors, warnings, browser: browserAudit, implementationGuide: guide, files, visualJudge: visionJudge, unverified: ["视觉模型的差异描述属于辅助复核，不读取 CSS 或真实字体；样式/资源仍以结构化检查为准。", "未映射的元素样式和交互业务逻辑不计通过；SSIM/像素相似度不是正确率概率。"] };
     await writeFile(files.report, JSON.stringify(report, null, 2));
-    await writeFile(files.viewer, `<!doctype html><html lang="zh"><meta charset="utf-8"><title>设计还原检查</title><style>body{font:15px system-ui;margin:24px;background:#f5f6f8;color:#17202a}nav{display:flex;gap:16px;margin:16px 0}img{max-width:100%;border:1px solid #ccc}pre{white-space:pre-wrap}button{padding:8px}section{overflow:auto}</style><h1>设计还原检查：${escape(status)}</h1><p>像素相似度 ${visual.metrics.similarity.toFixed(2)}% · SSIM ${visual.metrics.ssim.toFixed(4)} · 最大局部差异 ${(visual.metrics.maxLocalChangedRatio * 100).toFixed(2)}%</p><p>左：参考原图；右：实现图。原图未缩放、替换或裁剪。展示缩放不影响记录的原始像素。</p><nav><a href="side-by-side.png">并排原尺寸</a><a href="heatmap.png">差异热图</a><a href="overlay.png">50% 叠加</a><a href="report.json">完整报告与节点/CSS 对应</a></nav><section><img src="side-by-side.png" alt="参考图与实现图并排对比"></section><h2>视觉模型辅助评审</h2><pre>${escape(JSON.stringify(visionJudge, null, 2))}</pre><h2>待修复与未验证</h2><pre>${escape(JSON.stringify({ resourceErrors, styles: styles.issues, warnings }, null, 2))}</pre></html>`);
+    await writeFile(files.viewer, `<!doctype html><html lang="zh"><meta charset="utf-8"><title>设计还原检查</title><style>body{font:15px system-ui;margin:24px;background:#f5f6f8;color:#17202a}nav{display:flex;gap:16px;margin:16px 0}img{max-width:100%;border:1px solid #ccc}pre{white-space:pre-wrap}button{padding:8px}section{overflow:auto}</style><h1>设计还原检查：${escape(status)}</h1><p>像素相似度 ${visual.metrics.similarity.toFixed(2)}% · SSIM ${visual.metrics.ssim.toFixed(4)} · 最大局部差异 ${(visual.metrics.maxLocalChangedRatio * 100).toFixed(2)}%</p><p>左：参考原图；右：实现图。原图未缩放、替换或裁剪。展示缩放不影响记录的原始像素。</p><nav><a href="side-by-side.png">并排原尺寸</a><a href="heatmap.png">差异热图</a><a href="overlay.png">50% 叠加</a><a href="report.json">完整报告与节点/CSS 对应</a></nav><section><img src="side-by-side.png" alt="参考图与实现图并排对比"></section><h2>视觉模型辅助评审</h2><pre>${escape(JSON.stringify(visionJudge, null, 2))}</pre><h2>源码写法检查</h2><pre>${escape(JSON.stringify(codeAudit, null, 2))}</pre><h2>待修复与未验证</h2><pre>${escape(JSON.stringify({ resourceErrors, styles: styles.issues, warnings }, null, 2))}</pre></html>`);
     const result = { ...report, browser: browser ? { url: browser.url, viewport: browser.viewport, fullPage: browser.fullPage, selector: browser.selector, browserLaunches: browser.browserLaunches, elements: browser.elements.length, resources: browser.resources.length, detail: files.report } : undefined, implementationGuide: { rules: guide.rules, nodeCount: guide.nodes.length, detail: files.report } };
     const previewKeys = ["sideBySide", "heatmap", "overlay"] as const;
     const inlineImages = previewKeys.reduce((sum, key) => sum + comparison[key].length, 0) <= 4 * 1024 * 1024;

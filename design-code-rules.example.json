@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "scan": { "roots": ["src"], "excludeDirectories": ["vendor", "coverage", "build", "output"], "maxFiles": 1500, "maxFileBytes": 1048576 },
+  "layout": {
+    "allowedPositionRoles": ["overlay", "badge", "decoration", "floating", "background", "fixed-bar"],
+    "contentPositionRoles": ["card", "card-content", "title", "heading", "body", "text", "button", "list", "list-item", "content"],
+    "requirePositionReason": true, "maxUnexplainedAbsoluteRatio": 0.15, "maxTemplateDepth": 8
+  },
+  "structure": { "maxJsFilesPerFolder": 8, "maxPageLines": 220, "repeatedMarkupThreshold": 2, "requireFeatureFolders": true },
+  "styles": { "requireDesignNodeComment": true, "requireDesignTokens": true, "maxSelectorDepth": 4, "maxOverrideBlocks": 3 },
+  "loading": { "requireRouteSplitting": true, "requireSubpackages": true }
+}

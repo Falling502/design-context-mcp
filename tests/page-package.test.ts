@@ -22,6 +22,21 @@ async function fixture(provider: VisualReference["provider"] = "figma") {
 }
 
 describe("shared page inputs for different coding models", () => {
+  it("freezes project code rules in the package identity and rejects rule tampering", async () => {
+    const f = await fixture();
+    await writeFile(join(f.root, "design-code-rules.json"), JSON.stringify({ structure: { maxPageLines: 180 } }));
+    const first = await preparePagePackage({ ...f, target: "web" });
+    expect(first.manifest.codeRules.rules.structure.maxPageLines).toBe(180);
+    expect((await loadPagePackage(first.manifestPath, f.config)).codeRules?.structure.maxPageLines).toBe(180);
+    expect(await readFile(first.instructionsPath, "utf8")).toContain("页面超过 180 行");
+    await writeFile(join(f.root, "design-code-rules.json"), JSON.stringify({ structure: { maxPageLines: 200 } }));
+    const next = await preparePagePackage({ ...f, target: "web" });
+    expect(next.packageId).not.toBe(first.packageId);
+    expect((await loadPagePackage(first.manifestPath, f.config)).codeRules?.structure.maxPageLines).toBe(180);
+    const tampered = JSON.parse(await readFile(first.manifestPath, "utf8")); tampered.codeRules.rules.layout.requirePositionReason = false;
+    await writeFile(first.manifestPath, JSON.stringify(tampered));
+    await expect(loadPagePackage(first.manifestPath, f.config)).rejects.toThrow("合同发生变化");
+  });
   it("preserves the exact original, complete hidden tree and stable package identity", async () => {
     const f = await fixture(); const before = JSON.stringify(f.reference.node);
     const first = await preparePagePackage({ ...f, target: "wechat-miniprogram" });

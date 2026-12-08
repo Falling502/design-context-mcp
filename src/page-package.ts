@@ -9,6 +9,7 @@ import { imageMatchesMime } from "./image-content.js";
 import { McpError } from "./errors.js";
 import { buildImplementationGuide } from "./implementation-guide.js";
 import { DEFAULT_VISUAL_THRESHOLDS, inspectImage } from "./visual-image.js";
+import { codeRulesPrompt, codeRulesSchema, loadCodeRules, rulesHash } from "./code-rules/config.js";
 
 export type ImplementationTarget = "web" | "wechat-miniprogram" | "uniapp";
 const sha = (body: Buffer | string) => createHash("sha256").update(body).digest("hex");
@@ -35,8 +36,11 @@ export async function preparePagePackage(input: {
   target: ImplementationTarget;
   config: AppConfig;
   manager: Pick<BrowserManager, "requestAsset">;
+  sourceProjectPath?: string;
 }) {
   const { reference, config, target } = input;
+  const loadedRules = await loadCodeRules(input.sourceProjectPath || config.projectRoot);
+  const codeRules = { rules: loadedRules.rules, sha256: loadedRules.sha256 };
   const mimeType = reference.mimeType.split(";", 1)[0].trim().toLowerCase();
   if (!reference.body.length || reference.body.length > config.maxDownloadBytes || !mimeType.startsWith("image/") || !imageMatchesMime(reference.body, mimeType)) {
     throw new McpError("DOWNLOAD_FAILED", "页面资料包原图为空、超限或 MIME/文件头不匹配。", "使用该页面自身的原图，不使用截图或其他页面替换。");
@@ -80,6 +84,7 @@ export async function preparePagePackage(input: {
     assetExclusions: reference.assetExclusions,
     layerVisibility: reference.layerVisibility,
     targetRules: targetRules[target],
+    codeRules,
     guide,
     thresholds: DEFAULT_VISUAL_THRESHOLDS,
   };
@@ -105,7 +110,8 @@ export async function preparePagePackage(input: {
     `# 页面实现合同 ${packageId}`, `目标平台：${target}`, `页面 ID：${reference.pageId}`, `资料包：${manifestPath}`, `原图：${originalPath}`,
     ...(nodePath ? [`完整原始节点：${nodePath}`] : []),
     "先读取资料包、节点与原图，再写代码。所有数值和资源使用包内记录，未知项必须标明。", ...targetRules[target], ...guide.rules,
-    "每个模块完成后运行 design_compare_implementation：referencePath 使用本资料包原图；实现 URL 或截图应与设计画布尺寸一致。不要混用另一版本原图。",
+    `代码规则快照 SHA-256：${codeRules.sha256}。项目规则来源：${loadedRules.source}。`, ...codeRulesPrompt(codeRules.rules, target),
+    "每个模块完成后运行 design_audit_code 与 design_compare_implementation：pagePackagePath 使用本资料包 manifestPath，同时传入 sourceProjectPath；实现 URL 或截图应与设计画布尺寸一致。不要混用另一版本原图。",
     "固定的视觉评审模型辅助指出可见差异；像素、字体、图片原素材 SHA-256 和资源失败不得被模型意见覆盖。", ...unknown,
   ].join("\n\n"));
   return { manifest, manifestPath, instructionsPath, originalPath, nodePath, packageId };
@@ -122,9 +128,11 @@ export async function loadPagePackage(path: string, config: AppConfig): Promise<
   if (manifest.schemaVersion !== 1 || !["web", "wechat-miniprogram", "uniapp"].includes(manifest.target) || !Array.isArray(manifest.assets) || !Array.isArray(manifest.assetIdentity) || !Array.isArray(manifest.assetMetadata)) {
     throw new McpError("VISUAL_INVALID", "页面资料包结构不受支持。", "使用当前 design_prepare_page 生成资料包。");
   }
-  const { schemaVersion, target, source, original, nodeSha256, assetMetadata, assetIdentity, hiddenAssets, assetExclusions, layerVisibility, targetRules, guide, thresholds } = manifest;
-  const id = sha(canonical({ schemaVersion, target, source, original, nodeSha256, assetMetadata, assetIdentity, hiddenAssets, assetExclusions, layerVisibility, targetRules, guide, thresholds }));
+  const { schemaVersion, target, source, original, nodeSha256, assetMetadata, assetIdentity, hiddenAssets, assetExclusions, layerVisibility, targetRules, guide, thresholds, codeRules } = manifest;
+  const id = sha(canonical({ schemaVersion, target, source, original, nodeSha256, assetMetadata, assetIdentity, hiddenAssets, assetExclusions, layerVisibility, targetRules, guide, thresholds, ...(codeRules ? { codeRules } : {}) }));
   if (id !== manifest.packageId) throw new McpError("VISUAL_INVALID", "页面资料包合同发生变化。", "重新准备并让各模型使用同一 packageId，不混用手工修改的数据。");
+  const parsedRules = codeRules ? codeRulesSchema.parse(codeRules.rules) : undefined;
+  if (parsedRules && rulesHash(parsedRules) !== codeRules.sha256) throw new McpError("CODE_RULES_INVALID", "代码规则快照散列不一致。", "重新生成资料包。");
   const body = await read(manifest.originalPath);
   if (sha(body) !== original.sha256 || body.length !== original.bytes || !imageMatchesMime(body, original.mimeType)) throw new McpError("VISUAL_INVALID", "资料包原图与记录的校验值不一致。", "重新准备页面，禁止使用替换后的图片。");
   let node;
@@ -145,5 +153,5 @@ export async function loadPagePackage(path: string, config: AppConfig): Promise<
     if (bytes.length !== expected.bytes || sha(bytes) !== expected.sha256) throw new McpError("VISUAL_INVALID", "资料包素材文件丢失或已改变。", "重新准备完整资料包。");
     localAssets.push({ sourceUrl: asset.url, path: file, sha256: expected.sha256, bytes: expected.bytes, mimeType: expected.mimeType });
   }
-  return { provider: source.provider, pageUrl: source.pageUrl, pageId: source.pageId, sourceUrl: source.sourceUrl, body, mimeType: original.mimeType, node, layerVisibility, assets: assetMetadata, hiddenAssets, assetExclusions, localAssets, packageIdentity: { packageId: manifest.packageId, manifestPath: path, target } };
+  return { provider: source.provider, pageUrl: source.pageUrl, pageId: source.pageId, sourceUrl: source.sourceUrl, body, mimeType: original.mimeType, node, layerVisibility, assets: assetMetadata, hiddenAssets, assetExclusions, localAssets, ...(parsedRules ? { codeRules: parsedRules } : {}), packageIdentity: { packageId: manifest.packageId, manifestPath: path, target } };
 }

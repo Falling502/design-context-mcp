@@ -7,7 +7,7 @@ import { imageMatchesMime } from "./image-content.js";
 import { inspectImage, MAX_VISUAL_PIXELS } from "./visual-image.js";
 
 export interface BrowserElement {
-  selector: string; nodeId?: string; tag: string; text: string; depth: number; childCount: number;
+  selector: string; nodeId?: string; designRole?: string; positionReason?: string; tag: string; text: string; depth: number; childCount: number;
   rect: { x: number; y: number; width: number; height: number };
   style: Record<string, string>; actualFonts?: Array<{ familyName: string; isCustomFont: boolean; glyphCount: number }>;
   cssSources?: Array<{ selector: string; url?: string; line?: number; designComment?: string }>;
@@ -114,7 +114,7 @@ export function createImplementationBrowser(config: AppConfig) {
             const text = [...element.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").replace(/\s+/g, " ").trim();
             const selected: Record<string, string> = {};
             for (const key of ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "color", "backgroundColor", "backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat", "position", "display", "flexDirection", "gap", "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "margin", "zIndex", "opacity", "borderRadius"]) selected[key] = (style as any)[key];
-            elements.push({ selector, nodeId: element.getAttribute("data-design-node-id") || undefined, tag: element.tagName.toLowerCase(), text, depth, childCount: element.children.length, rect: { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }, style: selected });
+            elements.push({ selector, nodeId: element.getAttribute("data-design-node-id") || undefined, designRole: element.getAttribute("data-design-role") || undefined, positionReason: element.getAttribute("data-position-reason") || undefined, tag: element.tagName.toLowerCase(), text, depth, childCount: element.children.length, rect: { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }, style: selected });
             if (element instanceof HTMLImageElement) {
               if (!element.naturalWidth) brokenImages.push({ selector, url: element.currentSrc || element.src });
               if (element.currentSrc || element.src) resources.push({ url: element.currentSrc || element.src, kind: "image", selector, backgroundOwners: backgroundOwners(element) });

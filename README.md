@@ -173,7 +173,9 @@ LANHU_AI_TIMEOUT_MS=30000
 
 不同生成模型可以继续编写页面，但视觉验收使用蓝湖、Figma 或 Mockplus 的同一页面原图和来源 ID、实现视口、OpenCV/字体/资源规则；还可配置单独的固定视觉评审模型，比较原图和实现截图并补充可见差异。评审结果不能覆盖像素、字体、原图来源或下载失败。此功能默认关闭；本机 Ollama 示例和边界见[跨模型视觉评审](docs/model-independent-visual-review.md)。它统一检查与修复反馈，不保证不同代码模型写出相同代码。
 
-`design_prepare_page({url, pageId?, target})` 把同一页原图、完整图层和全部已发现当前素材下载为页面资料包。目标可选 `web`、`wechat-miniprogram`、`uniapp`，返回带 SHA-256 的 `packageId`、本地文件与实现合同；任何素材失败不发布部分成功包。不同模型先读取同一包，再用 `design_compare_implementation({pagePackagePath, implementationUrl或implementationPath})` 比较。工具重验包内原图、节点和全部素材的散列，保留未知样式与隐藏内容；资料包快照不会冒充新的平台实时验收。像素和视觉判断仍可用于小程序截图，但原生 WXML/WXSS/字体检查保持未验证。
+`design_prepare_page({url, pageId?, target, sourceProjectPath?})` 把同一页原图、完整图层和全部已发现当前素材下载为页面资料包。目标可选 `web`、`wechat-miniprogram`、`uniapp`，返回带 SHA-256 的 `packageId`、本地文件与实现合同；任何素材失败不发布部分成功包。不同模型先读取同一包，再用 `design_compare_implementation({pagePackagePath, implementationUrl或implementationPath})` 比较。工具重验包内原图、节点和全部素材的散列，保留未知样式与隐藏内容；资料包快照不会冒充新的平台实时验收。像素和视觉判断仍可用于小程序截图，但原生 WXML/WXSS/字体检查保持未验证。
+
+源码写法规则：`design_get_code_rules` 返回项目 `design-code-rules.json` 或默认规则与提示词；`design_audit_code({projectPath, target?, pagePackagePath?})` 解析源码，报告卡片内容定位、组件复用、目录/页面体积、模板和选择器深度、样式备注及加载配置。允许有原因的装饰/角标定位；结构阈值仅作提示。页面包快照规则，`design_compare_implementation` 可传 `sourceProjectPath` 合并源码报告，视觉分数不覆盖源码错误。静态规则不证明业务分层、最终构建分包或95%还原度。配置、角色备注与限制见 [写法规则文档](docs/code-writing-rules.md) 和 [示例配置](design-code-rules.example.json)。
 
 速度优化建立在可追溯的原图校验之上：同一个 MCP 进程内，相同缩略图 URL 的进行中请求只会发起一次；一批页面最多同时下载 4 张，返回顺序仍与左侧顺序一致。校验失败的响应不会进入缓存，也不会用旧图、截图、封面或其他节点图片补齐，因此失败时仍会明确中止并保留原流程文件。
 

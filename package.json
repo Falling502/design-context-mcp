@@ -20,8 +20,12 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.18.0",
     "@techstark/opencv-js": "^4.12.0-release.1",
+    "htmlparser2": "^10.1.0",
     "playwright": "^1.55.0",
+    "postcss": "^8.5.34",
+    "postcss-selector-parser": "^7.2.1",
     "sharp": "^0.34.5",
+    "typescript": "^5.9.3",
     "ws": "^8.23.0",
     "zod": "^3.25.0"
   },
@@ -29,7 +33,6 @@
     "@types/node": "^22.10.0",
     "@types/ws": "^8.18.2",
     "tsx": "^4.19.0",
-    "typescript": "^5.7.0",
     "vitest": "^2.1.0"
   }
 }

@@ -2,6 +2,7 @@ import type { BrowserElement, ImplementationResource } from "./implementation-br
 import { classifyFigmaLayers } from "./figma-visibility.js";
 import type { AssetSummary, LayerVisibility } from "./types.js";
 import { cardBackground, type BackgroundImageLayer, type CardBackground } from "./card-background.js";
+import { DEFAULT_CODE_RULES, type CodeRules } from "./code-rules/config.js";
 
 export const IMPLEMENTATION_RULES = [
   "按业务语义组织 main/section/article/button 等元素；设计 GROUP/FRAME 不等于必须新增 DOM 容器。",
@@ -13,6 +14,8 @@ export const IMPLEMENTATION_RULES = [
   "关键元素写 data-design-node-id；对应 CSS 块写 /* design-node: <id>; role: <用途>; layout: <布局依据> */，便于核对节点和样式。",
   "字体核对实际渲染字体、字重、字号、行高和字距；未提供的值标未知，不用默认值冒充设计值。",
   "每次改动按模块重新截图比较；达到 95% 像素相似度后，仍须通过局部偏差、资源及已映射样式检查。",
+  "先规划组件树和业务目录；复用重复模块，避免所有脚本堆入同一文件夹；页面与组件、服务按职责组织。",
+  "生成后用 design_audit_code 检查源码、定位用途、模板深度、样式备注和加载配置；具体阈值读取 design_get_code_rules 或页面包内规则。代码结构与视觉分别验收。",
 ];
 export interface ExpectedElement {
   nodeId?: string; selector?: string; text?: string; role?: string;
@@ -52,7 +55,7 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
 }
 
 export interface StyleIssue { code: string; severity: "error" | "warning"; selector?: string; nodeId?: string; expected?: unknown; actual?: unknown; message: string }
-export function auditImplementation(elements: BrowserElement[], expected: ExpectedElement[], resources: ImplementationResource[] = []) {
+export function auditImplementation(elements: BrowserElement[], expected: ExpectedElement[], resources: ImplementationResource[] = [], layoutRules: CodeRules["layout"] = DEFAULT_CODE_RULES.layout) {
   const issues: StyleIssue[] = [], checked: Array<{ nodeId?: string; selector: string; properties: string[] }> = [];
   const family = (v: string) => v.toLowerCase().replace(/["']/g, "").trim();
   const numeric = ["fontSize", "fontWeight", "lineHeight", "letterSpacing", "width", "height", "gap", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderRadius", "opacity"] as const;
@@ -108,7 +111,13 @@ export function auditImplementation(elements: BrowserElement[], expected: Expect
   }
   for (const element of elements) {
     if (element.depth > 8) issues.push({ code: "DEEP_DOM", severity: "warning", selector: element.selector, message: `DOM 深度 ${element.depth}，检查是否照搬了设计容器。` });
-    if (["absolute", "fixed"].includes(element.style.position)) issues.push({ code: "POSITION_REVIEW", severity: "warning", selector: element.selector, message: "定位元素需核对是否为真实叠层/固定栏，避免用坐标代替布局。" });
+    if (["absolute", "fixed"].includes(element.style.position)) {
+      const roleComment = element.cssSources?.map(source => source.designComment || "").join(";") || "";
+      const role = element.designRole || /(?:^|[;\s])role:\s*([^;\s]+)/.exec(roleComment)?.[1] || "";
+      const reason = element.positionReason || /(?:^|[;\s])reason:\s*([^;*]+)/.exec(roleComment)?.[1]?.trim();
+      if (layoutRules.contentPositionRoles.includes(role)) issues.push({ code: "CONTENT_ABSOLUTE", severity: "error", selector: element.selector, nodeId: element.nodeId, message: `内容角色 ${role} 使用定位，检查是否用坐标代替卡片布局。` });
+      else if (!layoutRules.allowedPositionRoles.includes(role) || (layoutRules.requirePositionReason && !reason)) issues.push({ code: "POSITION_REVIEW", severity: "warning", selector: element.selector, message: "定位元素缺少叠层角色或原因，需核对是否为真实装饰/角标/固定栏。" });
+    }
     if (element.nodeId && !element.cssSources?.length) issues.push({ code: "STYLE_SOURCE_MISSING", severity: "warning", selector: element.selector, nodeId: element.nodeId, message: "映射元素未取得对应 CSS 来源，请补充组件样式和 design-node 备注。" });
     else if (element.nodeId && !element.cssSources?.some(source => source.designComment)) issues.push({ code: "STYLE_COMMENT_MISSING", severity: "warning", selector: element.selector, nodeId: element.nodeId, message: "对应 CSS 缺少 design-node 备注，请说明节点用途和布局依据。" });
   }

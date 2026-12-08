@@ -23,7 +23,8 @@ export type ErrorCode =
   | "AI_UNAVAILABLE"
   | "VISUAL_INVALID"
   | "VISUAL_LIMIT"
-  | "VISUAL_CAPTURE_FAILED";
+  | "VISUAL_CAPTURE_FAILED"
+  | "CODE_RULES_INVALID";
 
 export class McpError extends Error {
   readonly code: ErrorCode;
