@@ -14,7 +14,9 @@ export function inspectStyle(ctx: SourceContext, chunk: StyleChunk, markup: Mark
   root.walkRules(rule => {
     const offset = chunk.offset + (rule.source?.start?.offset || 0);
     let preceding = rule.prev(), comment = "";
-    while (preceding?.type === "comment") { comment = preceding.text + ";" + comment; preceding = preceding.prev(); }
+    // The closest annotation describes this rule. Keep older design-node
+    // comments for mapping, without letting an earlier prose role shadow it.
+    while (preceding?.type === "comment") { comment += preceding.text + ";"; preceding = preceding.prev(); }
     const field = (key: string) => new RegExp(`(?:^|[;\\n])\\s*${key}:\\s*([^;\\n]+)`).exec(comment)?.[1]?.trim() || "";
     let role = field("role"), reason = field("reason");
     const matchedNodes = new Set<MarkupElement>();

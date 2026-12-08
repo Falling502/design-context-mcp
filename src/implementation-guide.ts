@@ -19,7 +19,7 @@ export const IMPLEMENTATION_RULES = [
 ];
 export interface ExpectedElement {
   nodeId?: string; selector?: string; text?: string; role?: string;
-  fontFamily?: string; fontSize?: number; fontWeight?: number; lineHeight?: number; letterSpacing?: number;
+  fontFamily?: string; fontStyleName?: string; fontSize?: number; fontWeight?: number; lineHeight?: number; letterSpacing?: number;
   color?: string; backgroundColor?: string; width?: number; height?: number; layoutMode?: string;
   gap?: number; paddingTop?: number; paddingRight?: number; paddingBottom?: number; paddingLeft?: number; borderRadius?: number; opacity?: number;
   backgroundImages?: BackgroundImageLayer[];
@@ -41,6 +41,7 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
       const lineHeight = number(style.lineHeightPx) ?? (node.lineHeight?.unit === "PIXELS" ? number(node.lineHeight.value) : undefined);
       const letterSpacing = number(style.letterSpacing) ?? (node.letterSpacing?.unit === "PIXELS" ? number(node.letterSpacing.value) : undefined);
       const expected: ExpectedElement = { nodeId: node.id, text: node.type === "TEXT" ? node.characters : undefined, fontFamily: family,
+        ...(typeof node.fontName?.style === "string" ? { fontStyleName: node.fontName.style } : {}),
         fontSize: number(style.fontSize), fontWeight: number(style.fontWeight), lineHeight, letterSpacing,
         ...(fill && (node.type === "TEXT" || backgroundNode) ? { [node.type === "TEXT" ? "color" : "backgroundColor"]: rgb(fill.color) } : {}),
         width: number(node.width) ?? number(node.absoluteBoundingBox?.width), height: number(node.height) ?? number(node.absoluteBoundingBox?.height), layoutMode: node.layoutMode,
@@ -79,7 +80,14 @@ export function auditImplementation(elements: BrowserElement[], expected: Expect
       properties.push("fontFamily");
       const fonts = element.actualFonts?.filter(font => font.glyphCount > 0).map(font => family(font.familyName));
       if (!fonts?.length) issues.push({ code: "FONT_UNVERIFIED", severity: "error", selector: element.selector, message: "未取得实际字体，不能仅凭 CSS 声明判定字体一致。" });
-      else if (fonts.some(font => font !== family(desired.fontFamily!))) mismatch("actualFontFamily", desired.fontFamily, fonts);
+      else {
+        // Some CJK fonts expose their typographic family in Figma and the
+        // style-specific legacy family through Chromium. Only the exact
+        // platform-provided style can extend the accepted identity.
+        const base = family(desired.fontFamily), accepted = new Set([base]);
+        if (desired.fontStyleName?.trim()) for (const separator of ["-", " "]) accepted.add(family(`${desired.fontFamily}${separator}${desired.fontStyleName.trim()}`));
+        if (fonts.some(font => !accepted.has(font))) mismatch("actualFontFamily", desired.fontStyleName ? { family: desired.fontFamily, style: desired.fontStyleName } : desired.fontFamily, fonts);
+      }
     }
     for (const key of numeric) if (desired[key] !== undefined) {
       properties.push(key); const actual = key === "width" || key === "height" ? element.rect[key] : ["letterSpacing", "gap"].includes(key) && element.style[key] === "normal" ? 0 : parseFloat(element.style[key]);

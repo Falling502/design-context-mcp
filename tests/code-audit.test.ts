@@ -99,6 +99,11 @@ export function Home() { return <article data-design-role="card">
     expect(codes(await auditCode({ projectPath: root }))).toEqual(expect.arrayContaining(["CONTENT_ABSOLUTE", "POSITION_ROLE_CONFLICT"]));
   });
 
+  it("uses the closest role annotation when older design notes precede it", async () => {
+    const root = await project({ "src/controls.css": "/* design-node: 1:2; role: 轮播按钮; layout: local overlay */\n/* role: overlay; reason: carousel control overlays content */\n.arrow {position:absolute}" });
+    expect((await auditCode({ projectPath: root })).coverage.positions.unexplained).toBe(0);
+  });
+
   it("rejects malformed or escaping config rather than silently disabling rules", async () => {
     const root = await project({ "src/Home.ts": "export {};", "design-code-rules.json": "{" });
     await expect(loadCodeRules(root)).rejects.toThrow("未静默");
