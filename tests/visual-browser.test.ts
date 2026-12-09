@@ -30,6 +30,10 @@ async function fixture() {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       res.end('<!doctype html><style>@font-face{font-family:BrokenOriginal;src:url(/bad.woff2)}#title{font:20px BrokenOriginal,Arial}</style><h2 id="title" data-design-node-id="1:2">Visual test</h2>'); return;
     }
+    if (req.url === "/mapped-icon") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end('<!doctype html><style>body{margin:0}/* design-node: icon:1; role: icon; layout: card corner */.icon{display:inline-block;width:20px;height:20px}</style><span class="icon" data-design-node-id="icon:1"><img src="/icon.svg" width="20" height="20"></span>'); return;
+    }
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     const bad = req.url?.includes("bad");
     const mode = req.url || "";
@@ -104,6 +108,26 @@ describe("real Chromium visual checks", () => {
     expect(invalidMime.status).toBe("failed");
     expect(invalidMime.resourceErrors.some((error: any) => error.sourceUrl === sourceUrl)).toBe(true);
   }, 20000);
+
+  it("automatically carries Figma vector assets into comparison and reports the mapped icon region", async () => {
+    const f = await fixture();
+    const original = await f.browser.capture({ url: f.url + "/mapped-icon", width: 480, height: 320 });
+    const sourceUrl = "https://www.figma.com/design/test/icon.svg", hash = createHash("sha256").update(svg).digest("hex");
+    const node = { id: "page:1", name: "Page", type: "FRAME", width: 480, height: 320, absoluteBoundingBox: { x: 0, y: 0, width: 480, height: 320 }, children: [{ id: "icon:1", name: "Card icon", type: "VECTOR", x: 0, y: 0, width: 20, height: 20, absoluteBoundingBox: { x: 0, y: 0, width: 20, height: 20 } }] };
+    const asset: any = { id: "asset-icon", url: sourceUrl, sourceUrl, kind: "svg", mimeType: "image/svg+xml", bytes: Buffer.byteLength(svg), sha256: hash, source: "network", downloadable: true, nodeId: "icon:1", nodeName: "Card icon", nodeType: "VECTOR", ownVisible: true, effectiveVisible: true, usage: "current-page", hiddenReasons: [], resourceRole: "vector-export" };
+    const server = new McpServer({ name: "vector-assets-integration", version: "1" });
+    const visual = registerVisualTools(server, { config: f.config, manager: { requestAsset: async () => ({ status: 200, contentType: "image/svg+xml", body: Buffer.from(svg) }) } as any, loadReference: async () => ({ provider: "figma", body: original.screenshot, mimeType: "image/png", sourceUrl: "https://www.figma.com/design/test/page.png", pageUrl: "https://www.figma.com/design/test/Test?node-id=1-1", pageId: node.id, node, assets: [asset], hiddenAssets: [] } as any) });
+    cleanups.push(async () => { await visual.close(); await server.close(); });
+    const handler = (server as any)._registeredTools.design_compare_implementation.handler;
+    const response = await handler({ designUrl: "https://www.figma.com/design/test/Test?node-id=1-1", implementationUrl: f.url + "/mapped-icon", viewport: { width: 480, height: 320 } }, {});
+    const report = JSON.parse(response.content[0].text);
+    expect(report.styleAudit.vectorSourceChecks).toContainEqual(expect.objectContaining({ nodeId: "icon:1", sha256: hash, verifiedFrom: "platform-download" }));
+    expect(report.styleAudit.issues.some((issue: any) => ["VECTOR_ASSET_MISSING", "VECTOR_ASSET_MISMATCH", "VECTOR_ASSET_NODE_UNMAPPED"].includes(issue.code))).toBe(false);
+    expect(report.regionAudit).toContainEqual(expect.objectContaining({ nodeId: "icon:1", status: "measured", implementationMapping: "exact-node" }));
+    const unmapped = JSON.parse((await handler({ designUrl: "https://www.figma.com/design/test/Test?node-id=1-1", implementationUrl: f.url, viewport: { width: 480, height: 320 } }, {})).content[0].text);
+    expect(unmapped.styleAudit.issues).toContainEqual(expect.objectContaining({ nodeId: "icon:1", code: "VECTOR_ASSET_NODE_UNMAPPED", severity: "error" }));
+    expect(unmapped.regionAudit).toContainEqual(expect.objectContaining({ nodeId: "icon:1", status: "measured", implementationMapping: "reference-position-unmapped" }));
+  }, 20000);
   it("rejects replacing card backgrounds with solid/gradient despite unrelated icons and verifies the original bytes", async () => {
     const f = await fixture();
     const required = [{ selector: "#card", backgroundImages: [{ nodeId: "card-node", fillIndex: 0, origin: "node-fill" as const, sha256: createHash("sha256").update(svg).digest("hex") }] }];
@@ -167,6 +191,22 @@ describe("real Chromium visual checks", () => {
     expect(report.status).toBe("failed");
     expect(report.resourceErrors.some((error: any) => error.code === "FONT_DECODE_FAILED")).toBe(true);
   }, 20000);
+  it("reports node-bound visual regions and spatial hotspots for exact data-design-node-id mappings", async () => {
+    const f = await fixture();
+    const reference = await f.browser.capture({ url: f.url, width: 480, height: 320 });
+    const root = { id: "design:root", name: "Page", type: "FRAME", absoluteBoundingBox: { x: 0, y: 0, width: 480, height: 320 }, children: [{ id: "1:2", name: "Title", type: "TEXT", characters: "Visual test", fontName: { family: "Arial", style: "Regular" }, fontSize: 24, fontWeight: 400, absoluteBoundingBox: { x: 20, y: 20, width: 200, height: 32 } }] };
+    const server = new McpServer({ name: "visual-region-audit", version: "1" });
+    const visual = registerVisualTools(server, { config: f.config, manager: {} as any, loadReference: async () => ({ body: reference.screenshot, mimeType: "image/png", pageId: root.id, pageUrl: "https://www.figma.com/design/test/Test", sourceUrl: "https://figma.com/page.png", node: root, assets: [], hiddenAssets: [] } as any) });
+    cleanups.push(async () => { await visual.close(); await server.close(); });
+    const handler = (server as any)._registeredTools.design_compare_implementation.handler;
+    const response = await handler({ designUrl: "https://www.figma.com/design/test/Test", implementationUrl: f.url + "/?bad", viewport: { width: 480, height: 320 } }, {});
+    const report = JSON.parse(response.content[0].text);
+    expect(report.status).toBe("failed");
+    expect(report.spatialHotspots.length).toBeGreaterThan(0);
+    expect(report.regionAudit).toContainEqual(expect.objectContaining({ nodeId: "1:2", status: "measured", changedPixelRatio: expect.any(Number), geometryDelta: expect.any(Object) }));
+    expect(report.regionAudit.find((region: any) => region.nodeId === "1:2").changedPixelRatio).toBeGreaterThan(0);
+    expect((await readFile(report.files.viewer, "utf8"))).toContain("节点和图标视觉检查");
+  }, 20000);
   it("returns MCP diff artifacts and rejects ambiguous/missing target inputs", async () => {
     const f = await fixture();
     const good = await f.browser.capture({ url: f.url, width: 480, height: 320 });
@@ -202,5 +242,31 @@ describe("real Chromium visual checks", () => {
     expect(dormant.nodes[0].expected.paddingLeft).toBeUndefined();
     const icon = buildImplementationGuide({ id: "1:10", name: "Vector", type: "VECTOR", fills: [{ type: "SOLID", color: { r: 1, g: 0, b: 0 } }] });
     expect(icon.nodes[0].expected.backgroundColor).toBeUndefined();
+  });
+
+  it("gives each visible vector node its exact asset and reports missing, replaced, or displaced card icons", () => {
+    const sha = createHash("sha256").update(svg).digest("hex");
+    const sourceUrl = "https://figma.com/export/icon:1.svg";
+    const asset = { id: "asset-icon", url: sourceUrl, sourceUrl, kind: "svg" as const, mimeType: "image/svg+xml", bytes: Buffer.byteLength(svg), sha256: sha, source: "network" as const, downloadable: true, nodeId: "icon:1", nodeName: "Edit icon", nodeType: "VECTOR", ownVisible: true, effectiveVisible: true, usage: "current-page" as const, hiddenReasons: [], resourceRole: "vector-export" as const };
+    const guide = buildImplementationGuide({ id: "page:1", name: "Page", type: "FRAME", width: 100, height: 100, absoluteBoundingBox: { x: 0, y: 0, width: 100, height: 100 }, children: [{ id: "icon:1", name: "Edit icon", type: "VECTOR", x: 70, y: 10, width: 20, height: 20, absoluteBoundingBox: { x: 70, y: 10, width: 20, height: 20 } }] }, undefined, [asset]);
+    const expected = guide.nodes[1].expected;
+    expect(expected.vectorAssets).toEqual([{ nodeId: "icon:1", sourceUrl, sha256: sha, bytes: Buffer.byteLength(svg), mimeType: "image/svg+xml" }]);
+    expect(guide.nodes[1].suggestion).toContain("官方导出图");
+    expect(guide.nodes[1].suggestion).toContain('data-design-node-id="icon:1"');
+
+    const element: any = { selector: '[data-design-node-id="icon:1"]', nodeId: "icon:1", tag: "span", text: "", depth: 0, childCount: 1, rect: { x: 70, y: 10, width: 20, height: 20 }, style: { position: "static", backgroundColor: "rgba(0, 0, 0, 0)" }, cssSources: [{ selector: ".icon", designComment: "/* design-node: icon:1; role: icon; layout: card corner */" }] };
+    const matching: any = [{ url: "/icon.svg", status: "passed", mimeType: "image/svg+xml", bytes: Buffer.byteLength(svg), sha256: sha, uses: [{ url: "/icon.svg", kind: "image", selector: "img", nodeId: "icon:1" }] }];
+    expect(auditImplementation([element], [expected], matching).passed).toBe(true);
+    const officialPng = { ...asset, id: "raster-icon", url: sourceUrl.replace(".svg", ".png"), sourceUrl: sourceUrl.replace(".svg", ".png"), kind: "image" as const, resourceRole: "vector-raster-export" as const, mimeType: "image/png", sha256: "f".repeat(64) };
+    const alternatives = buildImplementationGuide({ id: "icon:1", name: "Layered icon", type: "VECTOR", width: 20, height: 20 }, undefined, [asset, officialPng]).nodes[0].expected;
+    expect(alternatives.vectorAssets).toHaveLength(2);
+    expect(buildImplementationGuide({ id: "icon:1", name: "Layered icon", type: "VECTOR", width: 20, height: 20 }, undefined, [asset, officialPng]).nodes[0].suggestion).toContain("优先用官方 PNG");
+    expect(auditImplementation([], [alternatives]).issues.filter(issue => issue.code === "VECTOR_ASSET_NODE_UNMAPPED")).toHaveLength(1);
+    expect(auditImplementation([element], [{ ...alternatives, referenceBounds: element.rect }], matching).passed).toBe(true);
+    expect(auditImplementation([element], [{ ...alternatives, referenceBounds: element.rect }], [{ ...matching[0], sha256: officialPng.sha256, mimeType: "image/png" }]).passed).toBe(true);
+    expect(auditImplementation([element], [expected], []).issues).toContainEqual(expect.objectContaining({ code: "VECTOR_ASSET_MISSING", severity: "error", nodeId: "icon:1" }));
+    expect(auditImplementation([element], [expected], [{ ...matching[0], sha256: "0".repeat(64) }]).issues).toContainEqual(expect.objectContaining({ code: "VECTOR_ASSET_MISMATCH", severity: "error" }));
+    expect(auditImplementation([{ ...element, rect: { ...element.rect, x: 64 } }], [expected], matching).issues).toContainEqual(expect.objectContaining({ code: "VECTOR_NODE_BOUNDS_MISMATCH", severity: "error" }));
+    expect(auditImplementation([], [expected]).issues).toContainEqual(expect.objectContaining({ code: "VECTOR_ASSET_NODE_UNMAPPED", severity: "error", nodeId: "icon:1" }));
   });
 });

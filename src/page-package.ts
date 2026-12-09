@@ -27,7 +27,7 @@ async function imageHealth(body: Buffer) {
 }
 const targetRules: Record<ImplementationTarget, string[]> = {
   web: ["使用项目已有框架和组件，语义 HTML 与 CSS Flex/Grid；不把设计层级逐层复制成 DOM。", "关键元素通过 data-design-node-id 或明确 selector 映射；对应样式块保留 design-node 备注。"],
-  "wechat-miniprogram": ["使用项目现有 WXML/WXSS/JS/TS 结构与 view/text/image/button；不输出 HTML DOM API。", "按照设计画布宽度与目标设备制定 px/rpx 换算，字号/间距使用同一换算依据；不直接把所有 px 替换为 rpx。", "原图作为 image 或 WXSS 背景，遵守微信实际资源路径与背景图片支持规则；避免为凑效果把整页导图作为背景。", "用开发者工具或真机的同尺寸截图比较；当前 MCP 不检查真实 WXML/WXSS/字体加载，未验证项必须保留。"],
+  "wechat-miniprogram": ["使用项目现有 WXML/WXSS/JS/TS 结构与 view/text/image/button；不输出 HTML DOM API。", "按照设计画布宽度与目标设备制定 px/rpx 换算，字号/间距使用同一换算依据；不直接把所有 px 替换为 rpx。", "原图作为 image 或 WXSS 背景，遵守微信实际资源路径与背景图片支持规则；避免为凑效果把整页导图作为背景。", "Figma 多层填充图标可能有 SVG 渲染差异；若资料包包含同 nodeId 官方 PNG，按设计尺寸选择该 PNG，并按 SHA-256 校验。SVG 与 PNG 是可选版本，禁止叠放或自行重绘。", "用开发者工具或真机的同尺寸截图比较；当前 MCP 不检查真实 WXML/WXSS/字体加载，未验证项必须保留。"],
   uniapp: ["使用项目现有 uni-app/Vue 组件和样式约定，view/text/image 等按实际编译目标实现。", "明确 H5 或小程序编译目标与单位换算；不能用 H5 DOM 检查结论冒充小程序真机通过。"],
 };
 

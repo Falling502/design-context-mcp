@@ -16,7 +16,7 @@ export interface BrowserElement {
 }
 export interface ImplementationResource {
   url: string;
-  uses: Array<{ url: string; kind: string; selector: string; backgroundOwners?: string[] }>;
+  uses: Array<{ url: string; kind: string; selector: string; nodeId?: string; backgroundOwners?: string[] }>;
   status: string; mimeType?: string; bytes?: number; sha256?: string; error?: string;
 }
 export interface CaptureOptions { url: string; width: number; height: number; selector?: string; fullPage?: boolean; selectors?: string[] }
@@ -89,6 +89,16 @@ export function createImplementationBrowser(config: AppConfig) {
             }
             return parts.join(" > ");
           };
+          const designNodeOwner = (element: Element) => {
+            let current: Element | null = element;
+            while (current && root.contains(current)) {
+              const nodeId = current.getAttribute("data-design-node-id");
+              if (nodeId) return nodeId;
+              if (current === root) break;
+              current = current.parentElement;
+            }
+            return undefined;
+          };
           const backgroundOwners = (element: Element, pseudo: string | null = null) => {
             const rect = element.getBoundingClientRect(), selectors: string[] = [];
             if (pseudo) {
@@ -151,13 +161,13 @@ export function createImplementationBrowser(config: AppConfig) {
             elements.push({ selector, nodeId: element.getAttribute("data-design-node-id") || undefined, designRole: element.getAttribute("data-design-role") || undefined, positionReason: element.getAttribute("data-position-reason") || undefined, tag: element.tagName.toLowerCase(), text, ...(renderedText !== undefined ? { renderedText } : {}), ...(textLayout ? { textLayout } : {}), depth, childCount: element.children.length, rect: { x: rect.x - origin.x, y: rect.y - origin.y, width: rect.width, height: rect.height }, style: selected });
             if (element instanceof HTMLImageElement) {
               if (!element.naturalWidth) brokenImages.push({ selector, url: element.currentSrc || element.src });
-              if (element.currentSrc || element.src) resources.push({ url: element.currentSrc || element.src, kind: "image", selector, backgroundOwners: backgroundOwners(element) });
+              if (element.currentSrc || element.src) resources.push({ url: element.currentSrc || element.src, kind: "image", selector, nodeId: designNodeOwner(element), backgroundOwners: backgroundOwners(element) });
             }
             for (const pseudo of [null, "::before", "::after"] as const) {
               const computed = pseudo ? getComputedStyle(element, pseudo) : style;
               if (pseudo && ["none", "normal"].includes(computed.content)) continue;
               for (const key of ["backgroundImage", "maskImage"] as const) for (const match of computed[key].matchAll(/url\(["']?([^"')]+)["']?\)/g)) {
-                resources.push({ url: new URL(match[1], document.baseURI).href, kind: key + (pseudo || ""), selector, backgroundOwners: key === "backgroundImage" ? backgroundOwners(element, pseudo) : [] });
+                resources.push({ url: new URL(match[1], document.baseURI).href, kind: key + (pseudo || ""), selector, nodeId: designNodeOwner(element), backgroundOwners: key === "backgroundImage" ? backgroundOwners(element, pseudo) : [] });
               }
             }
           }

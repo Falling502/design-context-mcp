@@ -19,7 +19,7 @@ export interface LayerVisibility {
 }
 
 export interface AssetMetadata extends LayerVisibility {
-  resourceRole: "page-image" | "vector-export" | "image-fill";
+  resourceRole: "page-image" | "vector-export" | "vector-raster-export" | "image-fill";
 }
 
 export interface AssetResponseRecord {
@@ -32,11 +32,13 @@ export interface AssetResponseRecord {
 export interface AssetSummary extends Partial<AssetMetadata> {
   id: string;
   url: string;
+  sourceUrl?: string;
   kind: AssetKind;
   mimeType?: string;
   width?: number;
   height?: number;
   bytes?: number;
+  sha256?: string;
   source: AssetSource;
   downloadable: boolean;
   warnings?: string[];

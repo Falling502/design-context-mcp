@@ -10,6 +10,7 @@ export const IMPLEMENTATION_RULES = [
   "卡片底色、渐变、边框和圆角优先写在卡片本身；真正覆盖的装饰/角标才使用 relative 容器和 absolute 子元素。",
   "卡片有启用的背景图片时优先下载并使用该节点原图（CSS/WXSS background-image 或等效图片层）；纯色只作为真实底色，不能用纯色/渐变替代背景原图。按设计 FILL/FIT/TILE/CROP、透明度和叠层顺序还原，找不到原图就报缺失。",
   "图片保持原始来源和宽高比，多图叠放只按真实层序、透明度和遮罩；不把整页原图当实现背景。",
+  "可见矢量图标使用其自身 nodeId 导出的原 SVG 或同节点官方 PNG；多层填充的 SVG 出现灰边/叠色差异时优先核对同节点官方 PNG。保留两种原文件及SHA，不自行修改SVG或用截图替代；把 data-design-node-id 标在图标元素上，禁止用字符、图标库或手绘 CSS 近似替代。",
   "每个组件一组明确类名，公共色值/间距/字体使用 CSS 变量；避免重复覆盖、深层选择器和无意义包装层。",
   "关键元素写 data-design-node-id；对应 CSS 块写 /* design-node: <id>; role: <用途>; layout: <布局依据> */，便于核对节点和样式。",
   "字体核对实际渲染字体、字重、字号、行高和字距；未提供的值标未知，不用默认值冒充设计值。",
@@ -21,6 +22,8 @@ export const IMPLEMENTATION_RULES = [
 export interface ExpectedElement {
   nodeId?: string; selector?: string; text?: string; role?: string;
   fontFamily?: string; fontStyleName?: string; fontFaceAliases?: Array<{ familyName: string; postScriptName: string; sourceStyle: string; sourceWeight: number; sourceSha256: string }>; fontSize?: number; fontWeight?: number; lineHeight?: number; letterSpacing?: number; textAlign?: string; textIndent?: number;
+  referenceBounds?: { x: number; y: number; width: number; height: number };
+  vectorAssets?: Array<{ nodeId: string; sourceUrl: string; sha256?: string; bytes?: number; mimeType?: string }>;
   color?: string; backgroundColor?: string; width?: number; height?: number; layoutMode?: string;
   gap?: number; paddingTop?: number; paddingRight?: number; paddingBottom?: number; paddingLeft?: number; borderRadius?: number; opacity?: number;
   backgroundImages?: BackgroundImageLayer[];
@@ -30,7 +33,10 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
   const nodes: Array<{ nodeId: string; name: string; type: string; usage: string; expected: ExpectedElement; suggestion: string; comment: string; background?: CardBackground }> = [];
   if (selectedNode?.id) {
     const visibility = layerVisibility ? new Map(layerVisibility.map(layer => [layer.nodeId, layer])) : classifyFigmaLayers(selectedNode);
-    const visit = (node: any) => {
+    const rootBounds = selectedNode.absoluteBoundingBox;
+    const rootWidth = typeof rootBounds?.width === "number" ? rootBounds.width : typeof selectedNode.width === "number" ? selectedNode.width : undefined;
+    const rootHeight = typeof rootBounds?.height === "number" ? rootBounds.height : typeof selectedNode.height === "number" ? selectedNode.height : undefined;
+    const visit = (node: any, parentOrigin: { x: number; y: number }) => {
       const style = node.style || node;
       const enabledFills = Array.isArray(node.fills) ? node.fills.filter((fill: any) => fill.visible !== false) : [];
       const fill = enabledFills.length === 1 && enabledFills[0].type === "SOLID" && (enabledFills[0].opacity === undefined || enabledFills[0].opacity === 1) ? enabledFills[0] : undefined;
@@ -39,6 +45,20 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
       const background = cardBackground(node, visibility, assets);
       const family = typeof style.fontFamily === "string" ? style.fontFamily : typeof node.fontName?.family === "string" ? node.fontName.family : undefined;
       const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : undefined;
+      const vectorAssets = visibility.get(node.id)?.usage === "current-page" && ["VECTOR", "BOOLEAN_OPERATION", "ELLIPSE", "STAR", "POLYGON", "LINE"].includes(node.type)
+        ? assets.filter(asset => asset.nodeId === node.id && ["vector-export", "vector-raster-export"].includes(asset.resourceRole || "") && asset.usage === "current-page").map(asset => ({ nodeId: node.id, sourceUrl: asset.sourceUrl || asset.url, sha256: asset.sha256, bytes: asset.bytes, mimeType: asset.mimeType }))
+        : [];
+      const absoluteBounds = node.absoluteBoundingBox;
+      const rawReferenceBounds = {
+        x: number(absoluteBounds?.x) !== undefined && number(rootBounds?.x) !== undefined ? absoluteBounds.x - rootBounds.x : parentOrigin.x + (number(node.x) ?? 0),
+        y: number(absoluteBounds?.y) !== undefined && number(rootBounds?.y) !== undefined ? absoluteBounds.y - rootBounds.y : parentOrigin.y + (number(node.y) ?? 0),
+        width: number(node.width) ?? number(absoluteBounds?.width) ?? 0,
+        height: number(node.height) ?? number(absoluteBounds?.height) ?? 0,
+      };
+      const clippedX = Math.max(0, rawReferenceBounds.x), clippedY = Math.max(0, rawReferenceBounds.y);
+      const clippedRight = rootWidth === undefined ? rawReferenceBounds.x + rawReferenceBounds.width : Math.min(rootWidth, rawReferenceBounds.x + rawReferenceBounds.width);
+      const clippedBottom = rootHeight === undefined ? rawReferenceBounds.y + rawReferenceBounds.height : Math.min(rootHeight, rawReferenceBounds.y + rawReferenceBounds.height);
+      const referenceBounds = { x: clippedX, y: clippedY, width: Math.max(0, clippedRight - clippedX), height: Math.max(0, clippedBottom - clippedY) };
       const fontSize = number(style.fontSize);
       const textMeasure = (value: any) => value?.unit === "PIXELS" ? number(value.value) : value?.unit === "PERCENT" && number(value.value) !== undefined && fontSize !== undefined ? value.value * fontSize / 100 : undefined;
       const lineHeight = number(style.lineHeightPx) ?? textMeasure(node.lineHeight);
@@ -47,15 +67,17 @@ export function buildImplementationGuide(selectedNode: any, layerVisibility?: La
       const textAlign = ({ LEFT: "left", RIGHT: "right", CENTER: "center", JUSTIFIED: "justify" } as Record<string, string>)[horizontalAlign];
       const expected: ExpectedElement = { nodeId: node.id, text: node.type === "TEXT" ? node.characters : undefined, fontFamily: family,
         ...(typeof node.fontName?.style === "string" ? { fontStyleName: node.fontName.style } : {}),
-        fontSize, fontWeight: number(style.fontWeight), lineHeight, letterSpacing, ...(node.type === "TEXT" ? { textAlign, textIndent: number(node.paragraphIndent) ?? number(style.paragraphIndent) } : {}),
+        fontSize, fontWeight: number(style.fontWeight), lineHeight, letterSpacing, referenceBounds, ...(vectorAssets.length ? { vectorAssets } : {}), ...(node.type === "TEXT" ? { textAlign, textIndent: number(node.paragraphIndent) ?? number(style.paragraphIndent) } : {}),
         ...(fill && (node.type === "TEXT" || backgroundNode) ? { [node.type === "TEXT" ? "color" : "backgroundColor"]: rgb(fill.color) } : {}),
         width: number(node.width) ?? number(node.absoluteBoundingBox?.width), height: number(node.height) ?? number(node.absoluteBoundingBox?.height), layoutMode: node.layoutMode,
         ...(autoLayout ? { gap: number(node.itemSpacing), paddingTop: number(node.paddingTop), paddingRight: number(node.paddingRight), paddingBottom: number(node.paddingBottom), paddingLeft: number(node.paddingLeft) } : {}), borderRadius: backgroundNode ? number(node.cornerRadius) : undefined, opacity: number(node.opacity), ...(background ? { backgroundImages: background.images } : {}) };
       let suggestion = ["HORIZONTAL", "VERTICAL"].includes(node.layoutMode) ? `Flex ${node.layoutMode === "HORIZONTAL" ? "row" : "column"}；保留真实 gap/padding` : node.type === "TEXT" ? "语义文字元素；按字体分段核对，不把所有文字转图片" : "按语义决定是否需要容器；坐标仅作核对，不自动生成定位样式";
       if (background) suggestion += "；优先使用背景原图，纯色仅作底色；按记录的缩放/裁剪/平铺和原始层序还原，不新增无意义定位容器";
+      if (vectorAssets.length) suggestion = `使用 nodeId ${node.id} 的官方导出图，按比例放在对应卡片位置；将 data-design-node-id="${node.id}" 标在图标元素上。不要改画或换用近似图标；页面资料包提供 SHA-256 时须保持字节一致。`;
+      if (vectorAssets.some(asset => asset.mimeType === "image/png")) suggestion = `此 Figma 矢量节点有多层填充，MCP 提供同 nodeId 的官方 PNG 和原始 SVG。优先用官方 PNG 保持 Figma 合成外观；若改用 SVG，需用同节点 ROI 重新核对，不能假定浏览器渲染完全相同。两个版本均为独立备选，禁止叠放、改色或用截图替代。将 data-design-node-id="${node.id}" 标在最终图标元素上，并按所选版本的 SHA-256 校验。`;
       nodes.push({ nodeId: node.id, name: node.name, type: node.type, usage: visibility.get(node.id)!.usage, expected, suggestion, ...(background ? { background } : {}), comment: `/* design-node: ${node.id}; role: ${String(node.name || node.type).replace(/\*\//g, "")}; layout: 请填写业务布局依据${background ? "; background: 使用节点原图，禁止纯色替代" : ""} */` });
-      for (const child of node.children || []) visit(child);
-    }; visit(selectedNode);
+      for (const child of node.children || []) visit(child, { x: referenceBounds.x, y: referenceBounds.y });
+    }; visit(selectedNode, { x: 0, y: 0 });
   }
   return { rules: IMPLEMENTATION_RULES, nodes, styleSource: nodes.length ? "platform-node-json" : "not-available", unknown: nodes.length ? "未提供的字体/间距值保持缺失；混合文字需结合原始 styledSegments，不能用单一字体覆盖。" : "当前平台未提供结构化样式；传 expectedElements 或先读取元素标注，不推测样式。" };
 }
@@ -78,7 +100,11 @@ export function auditImplementation(elements: BrowserElement[], expected: Expect
   };
   for (const desired of expected) {
     const matches = elements.filter(element => desired.selector ? element.selector === desired.selector : desired.nodeId ? element.nodeId === desired.nodeId : desired.text ? element.text === desired.text.replace(/\s+/g, " ").trim() : false);
-    if (matches.length !== 1) { issues.push({ code: "MAPPING_UNRESOLVED", severity: "error", nodeId: desired.nodeId, selector: desired.selector, message: `元素对应不存在或不唯一（${matches.length}），请提供 data-design-node-id 或唯一 selector。` }); continue; }
+    if (matches.length !== 1) {
+      issues.push({ code: "MAPPING_UNRESOLVED", severity: "error", nodeId: desired.nodeId, selector: desired.selector, message: `元素对应不存在或不唯一（${matches.length}），请提供 data-design-node-id 或唯一 selector。` });
+      for (const nodeId of new Set((desired.vectorAssets || []).map(vector => vector.nodeId))) issues.push({ code: "VECTOR_ASSET_NODE_UNMAPPED", severity: "error", nodeId, selector: desired.selector, expected: { nodeId, alternatives: desired.vectorAssets!.filter(vector => vector.nodeId === nodeId) }, actual: [], message: "原设计图标没有精确映射到实现元素；为防止漏图或替换，按失败处理。" });
+      continue;
+    }
     const element = matches[0], properties: string[] = [];
     const actualFaces = element.actualFonts?.filter(font => font.glyphCount > 0) || [];
     const aliasStyleIdentity = Boolean(desired.fontStyleName && desired.fontFaceAliases?.length && actualFaces.length && actualFaces.every(font => desired.fontFaceAliases!.some(alias =>
@@ -142,6 +168,25 @@ export function auditImplementation(elements: BrowserElement[], expected: Expect
         if (match) continue;
         if (backgroundResources.length && (image.sha256 || image.sourceUrl)) issues.push({ code: "BACKGROUND_IMAGE_MISMATCH", severity: "error", nodeId: desired.nodeId, selector: element.selector, expected: image, actual: backgroundResources.map(resource => ({ url: resource.url, sha256: resource.sha256, status: resource.status })), message: "背景图片缺失、下载失败或与该设计节点原素材不一致。" });
         else issues.push({ code: "BACKGROUND_IMAGE_UNVERIFIED", severity: "warning", nodeId: desired.nodeId, selector: element.selector, expected: image, message: "存在图片但尚未核对该节点原素材；需下载原图并核对 SHA-256，不能仅凭颜色/文件名通过。" });
+      }
+    }
+    if (desired.vectorAssets?.length) {
+      properties.push("vectorAssets");
+      const referenced = resources.filter(resource => resource.uses.some(use => use.nodeId === desired.nodeId && ["image", "backgroundImage", "backgroundImage::before", "backgroundImage::after"].includes(use.kind)));
+      if (desired.referenceBounds) {
+        const delta = { x: element.rect.x - desired.referenceBounds.x, y: element.rect.y - desired.referenceBounds.y, width: element.rect.width - desired.referenceBounds.width, height: element.rect.height - desired.referenceBounds.height };
+        if (Object.values(delta).some(value => Math.abs(value) > 2)) issues.push({ code: "VECTOR_NODE_BOUNDS_MISMATCH", severity: "error", nodeId: desired.nodeId, selector: element.selector, expected: desired.referenceBounds, actual: element.rect, message: "矢量图标的位置或尺寸与 Figma 节点边界相差超过 2px；按节点布局调整后重新截图核对。" });
+      }
+      // SVG and official PNG are alternatives for the same node; never require
+      // the implementation to paint both on top of each other.
+      for (const nodeId of new Set(desired.vectorAssets.map(asset => asset.nodeId))) {
+        const alternatives = desired.vectorAssets.filter(asset => asset.nodeId === nodeId);
+        const source = referenced.find(resource => resource.status === "passed" && alternatives.some(vector => vector.sha256 ? resource.sha256 === vector.sha256 : vector.sourceUrl && resource.url === vector.sourceUrl));
+        if (source) continue;
+        const expected = { nodeId, alternatives };
+        const actual = referenced.map(resource => ({ url: resource.url, sha256: resource.sha256, bytes: resource.bytes, status: resource.status }));
+        if (referenced.length) issues.push({ code: "VECTOR_ASSET_MISMATCH", severity: "error", nodeId: desired.nodeId, selector: element.selector, expected, actual, message: "该节点图标与原始 SVG/同节点官方 PNG 的任何一个 SHA 都不符，或资源未成功下载。" });
+        else issues.push({ code: "VECTOR_ASSET_MISSING", severity: "error", nodeId: desired.nodeId, selector: element.selector, expected, actual: [], message: "该节点图标未使用原 SVG 或同节点官方 PNG；不能以近似图标或空白占位替代。" });
       }
     }
     checked.push({ nodeId: desired.nodeId, selector: element.selector, properties });

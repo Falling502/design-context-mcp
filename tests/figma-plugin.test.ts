@@ -83,6 +83,23 @@ async function fixture(options: { hidden?: boolean; alter?: (message: any) => an
 }
 
 describe("Figma plugin read/export bridge (simulated Plugin API, real local sockets)", () => {
+  it("preserves the original SVG and offers a same-node official PNG for enabled layered paints", async () => {
+    const f = await fixture();
+    f.nodes.get("1:4").fills = [{ type: "SOLID", visible: true }, { type: "GRADIENT_LINEAR", visible: true }];
+    const page = await f.manager.openPage(url, { figma: { images: "selected", nodeContent: true } });
+    const icons = Object.entries(page.assetMetadata!).filter(([, metadata]) => metadata.nodeId === "1:4");
+    expect(icons.map(([, metadata]) => metadata.resourceRole).sort()).toEqual(["vector-export", "vector-raster-export"]);
+    expect(icons.map(([asset]) => parseBridgeAsset(asset).format).sort()).toEqual(["PNG", "SVG"]);
+    expect(f.exports).not.toHaveBeenCalled();
+    for (const [asset] of icons) {
+      const downloaded = await downloadAsset({ manager: f.manager, pageUrl: url, assetUrl: asset, config: f.config });
+      expect(downloaded.sha256).toBe(createHash("sha256").update(asset.includes(".png?") ? png : svg).digest("hex"));
+    }
+    f.nodes.get("1:4").fills[1].visible = false;
+    const singlePaint = await f.manager.openPage(url, { figma: { images: "selected", nodeContent: true } });
+    expect(Object.values(singlePaint.assetMetadata!).some(metadata => metadata.resourceRole === "vector-raster-export")).toBe(false);
+  });
+
   it("uses the plugin by default without any REST or browser request; preserves sections and full mixed typography", async () => {
     const f = await fixture();
     const api = vi.spyOn(request, "newContext"); const browser = vi.spyOn(chromium, "launch");

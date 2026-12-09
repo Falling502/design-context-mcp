@@ -8,6 +8,7 @@
 | 尺寸与透明度 | 尺寸不同直接不通过；不自动拉伸对齐；透明/近纯色为疑点，不凭白色宣布提取失败 | 图像回归与原图检查输出 |
 | 字体 | 等待 document.fonts.ready，返回 CSS 及 Chromium 实际渲染字体；按准确映射比较设计字号/字体/字重等 | 真实 Chromium 本地服务 |
 | 图片和背景 | img、伪元素背景、背景多图层实际下载解码；404、错误 MIME、空文件明确列错 | 真实 HTTP 服务，含坏链接 |
+| 矢量图标 | SVG 按精确 nodeId 纳入指南/资料包；多层填充节点另提供同节点官方 PNG。实现节点精确映射后任选其一，核对 MIME/SHA、尺寸位置与局部差异；未映射时图标节点明确失败并按设计坐标测局部像素 | `tests/figma-plugin.test.ts`、`tests/visual-browser.test.ts`、`tests/visual-image.test.ts`；缺图、两种原素材、替换、错位、无映射 |
 | 页面截图 | 等待图片/字体，关闭动画，DPR=1，同尺寸截图；浏览器/上下文常驻复用，请求排队 | 连续两次真实 MCP 调用及 browser 启动次数 |
 | 无设计映射 | 像素比较仍可用；缺乏样式对应时标未验证，不伪造字体/布局结论 | 无映射调用 |
 | 获取健康检查 | 已验证原图返回可解码/尺寸/透明度/低信息疑点；全部当前素材检查使用独立工具，备用不混入成功数 | 普通 read 回归与 validate_extraction |
@@ -83,3 +84,13 @@ RED/GREEN 日志及运行制品写入 `.lanhu/acceptance/visual-fidelity-*`，�
 特殊字库可在显式 expectedElements 中提供 `fontFaceAliases`，每项包含 `familyName`、`postScriptName`、`sourceStyle`、`sourceWeight` 和 `sourceSha256`。例如 HYQiHei45S 的原字库 weight200 与 Figma450 不同：只有实际字体族/PostScript、源样式和源字重全部匹配，并且 CSS 禁用合成字重，才会把数值冲突列为 `FONT_WEIGHT_REVIEW`。两侧原值不覆盖，来源映射也保留警告，整体最多为 needs-review；SHA在该接口中只是调用方声明，不代表已独立验证字体二进制或逐字字形。
 
 这类诊断不修改图片、像素阈值和95%门槛，不证明小程序真机、交互和当前未映射节点已完成。
+
+## OpenCV 空间定位
+
+视觉比较报告另含 \`spatialHotspots\` 和 \`regions\`：固定32×32像素网格给局部变化率/平均误差；二值差异轮廓给连通差异的外接范围和变化像素数。\`spatial-hotspots.png\` 在 Figma/实现并排图上框出差异最多的轮廓，帮助快速跳到局部。相邻网格可单独存在于表格；轮廓区域用于合并可视化边界。
+
+如果 DOM 节点存在精确 \`data-design-node-id\` 映射，且设计节点有有效边界，\`styleAudit.regionAudit\` 会对该节点框内的原图/实现图并集另算差异率、相似度、bbox IoU 和 x/y/width/height 偏移。设计区域裁剪到当前导出画布，不对截图配准、缩放或变形；节点分数不改变整页分数。ROI 总计不超过 8,000,000 像素，超出明确显示 \`not-checked\`。
+
+\`styleAudit.nodeCauseDiagnostics\` 只关联同一精确 nodeId 的明确文字/字体/布局/背景素材检查问题。只有像素差异而没有结构化失败时，报告要求人工检查热区、文字行和原素材；不把图像相似误差猜成根因。实现输入为 PNG/JPEG 时通常无 DOM 映射，因此只有空间热点，不假装得到组件级准确率。旧页面包需用当前 MCP 重新生成后才能包含新的几何字段。
+
+真实 Figma“投资南山”成本测算节点 \`828:980\` 的只读复测报告位于 \`.lanhu/acceptance/figma-new-page-2026-12-09/spatial-comparison.json\`；实现侧是标注为2026-11-28的本地预览，不是当日真机截图。该例全页80.0995%，尺寸差3px，0个实现节点映射；热图热点可用于导航但尚不能解释组件级根因。此限制已写入报告来源说明。

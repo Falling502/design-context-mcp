@@ -89,4 +89,12 @@ describe("platform font style identity", () => {
     const result = auditImplementation([actual], [{ nodeId: "t", textAlign: "justify", textIndent: 24, letterSpacing: -1 }]);
     expect(result.issues.filter(issue => issue.code === "STYLE_MISMATCH")).toHaveLength(3);
   });
+  it("clips Figma node diagnostics to the exported page and skips fully off-canvas layer bounds", () => {
+    const guide = buildImplementationGuide({ id: "root", type: "FRAME", width: 100, height: 80, absoluteBoundingBox: { x: 1000, y: 500, width: 100, height: 80 }, children: [
+      { id: "inside", type: "TEXT", characters: "visible", fontName: { family: "Arial", style: "Regular" }, absoluteBoundingBox: { x: 1090, y: 570, width: 30, height: 20 } },
+      { id: "outside", type: "TEXT", characters: "off canvas", fontName: { family: "Arial", style: "Regular" }, absoluteBoundingBox: { x: 700, y: -900, width: 20, height: 12 } },
+    ] });
+    expect(guide.nodes.find(node => node.nodeId === "inside")?.expected.referenceBounds).toEqual({ x: 90, y: 70, width: 10, height: 10 });
+    expect(guide.nodes.find(node => node.nodeId === "outside")?.expected.referenceBounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+  });
 });

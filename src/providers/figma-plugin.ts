@@ -71,7 +71,15 @@ export function createFigmaPluginProvider(config: AppConfig, bridge: FigmaBridge
         if (["VECTOR", "BOOLEAN_OPERATION", "ELLIPSE", "STAR", "POLYGON", "LINE"].includes(node.type) || (Array.isArray(node.exportSettings) && node.exportSettings.some((setting: any) => setting.format === "SVG"))) {
           if (node.isMask === true) assetExclusions.push({ nodeId: node.id, ownerNodeId: parentId || node.id, reason: "mask-definition" });
           else if (booleanOwner) assetExclusions.push({ nodeId: node.id, ownerNodeId: booleanOwner, reason: "boolean-operand" });
-          else { const asset = makeAsset(node.id, "SVG"); addAsset(asset, "image/svg+xml", visibility, "vector-export"); }
+          else {
+            const asset = makeAsset(node.id, "SVG"); addAsset(asset, "image/svg+xml", visibility, "vector-export");
+            // Overlapping paints may rasterize differently in an external SVG
+            // renderer. Preserve the original SVG and offer the exact node's
+            // official PNG too; neither is a screenshot or a replacement node.
+            if ((Array.isArray(node.fills) ? node.fills : []).filter((fill: any) => fill.visible !== false && fill.opacity !== 0).length > 1) {
+              addAsset(makeAsset(node.id, "PNG"), "image/png", visibility, "vector-raster-export");
+            }
+          }
         }
         // Boolean operands remain in full node JSON and retain original
         // image fills. The Boolean icon has its own exact official SVG;

@@ -49,6 +49,9 @@ export async function inspectImage(bytes: Buffer, maxPixels = MAX_VISUAL_PIXELS)
 export interface VisualThresholds { minSimilarity: number; minSsim: number; pixelTolerance: number; maxLocalChangedRatio: number }
 export const DEFAULT_VISUAL_THRESHOLDS: VisualThresholds = { minSimilarity: 95, minSsim: 0.95, pixelTolerance: 16, maxLocalChangedRatio: 0.15 };
 export interface DifferenceRegion { x: number; y: number; width: number; height: number; changedPixels: number }
+export interface VisualRect { x: number; y: number; width: number; height: number }
+export interface DiagnosticRegion { nodeId: string; name?: string; referenceBounds: VisualRect; implementationBounds: VisualRect; implementationMapping?: "exact-node" | "reference-position-unmapped" }
+export const MAX_REGION_AUDIT_PIXELS = 8_000_000;
 
 // Block SSIM is explicit in the report. It measures local luminance/contrast/
 // structure; it is not an inferred probability of UI correctness.
@@ -68,7 +71,7 @@ function blockSsim(a: Uint8Array, b: Uint8Array, width: number, height: number) 
   return Math.max(-1, Math.min(1, total / weight));
 }
 
-export async function compareImages(reference: Buffer, implementation: Buffer, options: Partial<VisualThresholds> = {}) {
+export async function compareImages(reference: Buffer, implementation: Buffer, options: Partial<VisualThresholds> = {}, diagnosticRegions: DiagnosticRegion[] = []) {
   const thresholds = { ...DEFAULT_VISUAL_THRESHOLDS, ...options };
   const [a, b] = await Promise.all([decode(reference), decode(implementation)]);
   const width = Math.max(a.width, b.width), height = Math.max(a.height, b.height);
@@ -86,7 +89,7 @@ export async function compareImages(reference: Buffer, implementation: Buffer, o
     cv.cvtColor(ma, ga, cv.COLOR_RGBA2GRAY); cv.cvtColor(mb, gb, cv.COLOR_RGBA2GRAY); cv.absdiff(ma, mb, diff);
     const mask = own(cv.Mat.zeros(height, width, cv.CV_8UC1));
     const heat = Buffer.alloc(width * height * 4);
-    let changed = 0, absoluteError = 0, maxLocalChangedRatio = 0;
+    let changed = 0, absoluteError = 0;
     for (let i = 0; i < width * height; i++) {
       const o = i * 4;
       const alphaA = i % width < a.width && Math.floor(i / width) < a.height ? a.data[(Math.floor(i / width) * a.width + i % width) * 4 + 3] : 0;
@@ -98,11 +101,47 @@ export async function compareImages(reference: Buffer, implementation: Buffer, o
       heat[o + 1] = max > thresholds.pixelTolerance ? 30 : rgbaA[o + 1] * 0.35;
       heat[o + 2] = max > thresholds.pixelTolerance ? 50 : rgbaA[o + 2] * 0.35; heat[o + 3] = 255;
     }
+    const tiles: Array<{ x: number; y: number; width: number; height: number; changedPixels: number; changedPixelRatio: number; meanAbsoluteError: number }> = [];
+    let maxLocalChangedRatio = 0;
     for (let y = 0; y < height; y += 32) for (let x = 0; x < width; x += 32) {
-      let count = 0, pixels = 0;
-      for (let j = y; j < Math.min(y + 32, height); j++) for (let i = x; i < Math.min(x + 32, width); i++) { pixels++; if (mask.data[j * width + i]) count++; }
-      maxLocalChangedRatio = Math.max(maxLocalChangedRatio, count / pixels);
+      let count = 0, pixels = 0, tileError = 0;
+      const tileWidth = Math.min(32, width - x), tileHeight = Math.min(32, height - y);
+      for (let j = y; j < y + tileHeight; j++) for (let i = x; i < x + tileWidth; i++) {
+        const index = j * width + i, offset = index * 4; pixels++;
+        if (mask.data[index]) count++;
+        tileError += (diff.data[offset] + diff.data[offset + 1] + diff.data[offset + 2]) / 3;
+      }
+      const changedPixelRatio = count / pixels;
+      maxLocalChangedRatio = Math.max(maxLocalChangedRatio, changedPixelRatio);
+      if (count) tiles.push({ x, y, width: tileWidth, height: tileHeight, changedPixels: count, changedPixelRatio, meanAbsoluteError: tileError / pixels });
     }
+    const spatialHotspots = tiles.sort((left, right) => right.changedPixels - left.changedPixels || right.changedPixelRatio - left.changedPixelRatio).slice(0, 30);
+    let regionPixelsRemaining = MAX_REGION_AUDIT_PIXELS;
+    const preparedRegions = diagnosticRegions.slice(0, 200).map(region => {
+      const left = Math.max(0, Math.floor(Math.min(region.referenceBounds.x, region.implementationBounds.x)) - 2);
+      const top = Math.max(0, Math.floor(Math.min(region.referenceBounds.y, region.implementationBounds.y)) - 2);
+      const right = Math.min(width, Math.ceil(Math.max(region.referenceBounds.x + region.referenceBounds.width, region.implementationBounds.x + region.implementationBounds.width)) + 2);
+      const bottom = Math.min(height, Math.ceil(Math.max(region.referenceBounds.y + region.referenceBounds.height, region.implementationBounds.y + region.implementationBounds.height)) + 2);
+      return { ...region, comparisonBounds: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) } };
+    }).sort((left, right) => left.comparisonBounds.width * left.comparisonBounds.height - right.comparisonBounds.width * right.comparisonBounds.height);
+    const regionAudit = preparedRegions.map(region => {
+      const bounds = region.comparisonBounds, pixels = bounds.width * bounds.height;
+      const geometryDelta = region.implementationMapping === "reference-position-unmapped" ? undefined : { x: region.implementationBounds.x - region.referenceBounds.x, y: region.implementationBounds.y - region.referenceBounds.y, width: region.implementationBounds.width - region.referenceBounds.width, height: region.implementationBounds.height - region.referenceBounds.height };
+      const intersectionWidth = Math.max(0, Math.min(region.referenceBounds.x + region.referenceBounds.width, region.implementationBounds.x + region.implementationBounds.width) - Math.max(region.referenceBounds.x, region.implementationBounds.x));
+      const intersectionHeight = Math.max(0, Math.min(region.referenceBounds.y + region.referenceBounds.height, region.implementationBounds.y + region.implementationBounds.height) - Math.max(region.referenceBounds.y, region.implementationBounds.y));
+      const intersection = intersectionWidth * intersectionHeight;
+      const union = region.referenceBounds.width * region.referenceBounds.height + region.implementationBounds.width * region.implementationBounds.height - intersection;
+      const boundingBoxIoU = region.implementationMapping === "reference-position-unmapped" ? undefined : union ? intersection / union : 0;
+      if (!pixels || pixels > regionPixelsRemaining) return { ...region, status: "not-checked" as const, reason: "per-call diagnostic pixel budget exhausted", geometryDelta, boundingBoxIoU };
+      regionPixelsRemaining -= pixels;
+      let regionChanged = 0, regionError = 0;
+      for (let y = bounds.y; y < bounds.y + bounds.height; y++) for (let x = bounds.x; x < bounds.x + bounds.width; x++) {
+        const index = y * width + x, offset = index * 4;
+        if (mask.data[index]) regionChanged++;
+        regionError += (diff.data[offset] + diff.data[offset + 1] + diff.data[offset + 2]) / 3;
+      }
+      return { ...region, status: "measured" as const, changedPixels: regionChanged, changedPixelRatio: regionChanged / pixels, similarity: 100 * (1 - regionChanged / pixels), meanAbsoluteError: regionError / pixels, geometryDelta, boundingBoxIoU };
+    }).sort((left, right) => ("changedPixelRatio" in right ? right.changedPixelRatio : -1) - ("changedPixelRatio" in left ? left.changedPixelRatio : -1));
     const merged = own(new cv.Mat()), kernel = own(cv.Mat.ones(3, 3, cv.CV_8U)), contours = own(new cv.MatVector()), hierarchy = own(new cv.Mat());
     cv.dilate(mask, merged, kernel); cv.findContours(merged, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
     const allRegions: DifferenceRegion[] = [];
@@ -126,6 +165,6 @@ export async function compareImages(reference: Buffer, implementation: Buffer, o
     const panelA = await sharp(rgbaA, { raw: { width, height, channels: 4 } }).png().toBuffer();
     const panelB = await sharp(rgbaB, { raw: { width, height, channels: 4 } }).png().toBuffer();
     const sideBySide = await sharp({ create: { width: width * 2, height, channels: 4, background: "white" } }).composite([{ input: panelA, left: 0, top: 0 }, { input: panelB, left: width, top: 0 }]).png().toBuffer();
-    return { engine: "opencv-4.12-wasm", thresholds, metrics, passed: dimensionsMatch && metrics.similarity >= thresholds.minSimilarity && metrics.ssim >= thresholds.minSsim && maxLocalChangedRatio <= thresholds.maxLocalChangedRatio, regions: allRegions.slice(0, 200), totalRegions: allRegions.length, regionsTruncated: allRegions.length > 200, heatmap, overlay, sideBySide };
+    return { engine: "opencv-4.12-wasm", thresholds, metrics, passed: dimensionsMatch && metrics.similarity >= thresholds.minSimilarity && metrics.ssim >= thresholds.minSsim && maxLocalChangedRatio <= thresholds.maxLocalChangedRatio, regions: allRegions.slice(0, 200), totalRegions: allRegions.length, regionsTruncated: allRegions.length > 200, spatialHotspots, spatialHotspotsTruncated: tiles.length > spatialHotspots.length, regionAudit, regionAuditPixelsUsed: MAX_REGION_AUDIT_PIXELS - regionPixelsRemaining, heatmap, overlay, sideBySide };
   } finally { for (const value of allocated.reverse()) value.delete(); }
 }
