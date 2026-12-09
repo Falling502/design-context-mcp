@@ -10,3 +10,7 @@ test-fixtures/tmp/
 .vite/
 output/playwright/
 .playwright-cli/
+
+# Keep article drafts and publication screenshots outside the source repository.
+docs/csdn*.md
+docs/images/
